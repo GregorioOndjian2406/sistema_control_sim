@@ -17,13 +17,17 @@ cerrado con realimentación negativa que mantiene el uso del disco por debajo de
 
 ## Requisitos e instalación
 
-- Python 3.11 o superior (probado con 3.13).
+- Python 3.11 o superior (probado con 3.13). En muchas distribuciones Linux el comando es
+  `python3`; dentro del entorno virtual activado basta con `python`.
 
 ```bash
 python3 -m venv .venv
-source .venv/bin/activate
+source .venv/bin/activate                # hay que activarlo en cada terminal nueva
 pip install -r requirements.txt          # o requirements-dev.txt para incluir pytest
 ```
+
+Todos los comandos siguientes suponen el entorno virtual activado (el prompt empieza por
+`(.venv)`). Sin activarlo, usa `.venv/bin/python` en lugar de `python`.
 
 ## Ejecución
 
@@ -42,32 +46,24 @@ python -m sim --help                   # todos los parámetros
 python -m sim --volumen 0.05 --horas 24 --eventos 60   # BD creciendo: saturación de Ansible
 ```
 
-## Uso
+## Uso del dashboard
 
-1. **Barra lateral**: elige un escenario (1-7), la duración y la semilla aleatoria. En
-   *Parámetros del sistema* se editan todos los parámetros de la sección 7 de `AGENTS.md`, y en
-   *Lazo manual (administrador)* se configura el administrador simulado.
-2. **Pestañas de configuración** (tablas editables, se pueden añadir y borrar filas):
-   - *Perturbaciones*: escalones (con repetición opcional, admiten valores negativos) y rampas,
-     recuperables o no recuperables.
-   - *Fallos internos*: periodos con la medición (Prometheus) o el proceso (Ansible) caídos.
-   - *Acciones del admin*: acciones manuales programadas en un instante concreto.
-3. Pulsa **▶ Simular**. La simulación es *por lotes*: se calcula toda la línea temporal de una
-   vez (paso dt = 1 s) y se muestran:
-   - métricas: uso máximo, tiempo por encima de θi, número de prunes, notificaciones al admin,
-     tiempo muerto medio, número de caídas y tiempo caído;
-   - gráfica de uso real vs. medido con líneas en 70 / θi / 95 / 100 %, el área de datos no
-     recuperables, los periodos de fallo y marcadores de eventos (alerta disparada, orden
-     repetida, prune bloqueado, Ansible ejecutado o sin efecto, notificación al admin, acción del
-     admin, caída del servicio);
-   - señal de control u(t), ejecución de Ansible y estado del controlador;
-   - registro de eventos con hora, filtrable y descargable en CSV (también las series).
-
-   Si se cambia la configuración, aparece un aviso hasta volver a pulsar *Simular*. Al cambiar de
-   escenario se simula automáticamente.
-4. *Diagrama de bloques*: diagrama del lazo.
+1. **Barra lateral**, agrupada en:
+   - *Sistema*: capacidad del disco de la VM (GB) y set point θi (%).
+   - *Controlador y Ansible*: periodo pending de Grafana (min), tiempo que se ignora la alerta
+     entre prunes (min) y GB que elimina `docker system prune -f`.
+   - *Perturbaciones*: una entrada por tipo (despliegues, logs, builds, volúmenes/BD, temporales).
+     Cantidad 0 o periodo 0 desactiva el tipo.
+   - *Estado inicial*: uso inicial (%) y parte recuperable (%).
+   - *Duración simulada* (h) y botón **▶ Simular**.
+2. **Gráfica**: uso del disco (%) frente al tiempo (horas, o días si dura más de 3 días). La zona
+   gris es lo no recuperable y la azul clara lo recuperable; líneas en θi, 95 % y 100 %.
+   Si se cambia un parámetro aparece un aviso hasta volver a pulsar *Simular*.
 
 ## Escenarios
+
+> Los escenarios ya no aparecen en el dashboard; el módulo `sim/scenarios.py` se mantiene de
+> momento porque lo usan las pruebas y se revisará en el PR 7.
 
 | # | Escenario | Qué muestra |
 |---|-----------|-------------|
@@ -86,8 +82,8 @@ python -m sim --volumen 0.05 --horas 24 --eventos 60   # BD creciendo: saturaci�
 El nuevo `AGENTS.md` pide un dashboard **simple**. Se desarrolla en PRs pequeños contra `tst`,
 cada uno probado por el usuario antes de continuar:
 
-1. Motor adaptado a la nueva especificación + pruebas ← **este PR**
-2. Dashboard simple: controles + gráfica estática
+1. Motor adaptado a la nueva especificación + pruebas ✔
+2. Dashboard simple: controles + gráfica estática ← **este PR**
 3. Reproducción animada
 4. Contador de alertas y notificaciones
 5. Indicador estacionario/transitorio + bandas en la gráfica
@@ -128,6 +124,10 @@ Decisiones tomadas con el usuario para el rediseño:
 - **Indicador de régimen**: insignia ESTACIONARIO/TRANSITORIO en el instante actual + bandas
   sombreadas en la gráfica.
 - **Fallos y administrador** como interruptores simples en un PR posterior.
+- **Dashboard (PR 2)**: controles en la **barra lateral agrupada**; gráfica de **uso con el
+  reparto recuperable / no recuperable** y líneas en θi, 95 % y 100 %; el nuevo dashboard
+  **sustituye a `app.py`** (el antiguo queda en el historial de git). Semilla aleatoria fija (1),
+  no visible en la interfaz. Sliders para porcentajes y campos numéricos para GB y minutos.
 - **Flujo de trabajo**: una rama por entrega desde `tst`, publicada en `origin`; el usuario abre
   el PR, lo prueba y lo fusiona antes de la siguiente.
 
@@ -176,8 +176,8 @@ Detalles del modelo (`sim/engine.py`):
 ## Estructura del proyecto
 
 ```
-app.py              Interfaz Streamlit
-charts.py           Gráficas Plotly
+app.py              Dashboard Streamlit
+charts.py           Gráfica Plotly de uso del disco
 sim/
   params.py         Parámetros del sistema (dataclass Params)
   models.py         Perturbaciones, fallos y acciones del administrador
@@ -197,6 +197,15 @@ python -m pytest
 ```
 
 ## Registro de cambios
+
+### 2026-11-21 — PR 2: dashboard simple
+- `app.py` reescrito: barra lateral agrupada con los controles de `AGENTS.md` (set point,
+  capacidad, perturbaciones por tipo, GB del prune, tiempo que se ignora la alerta, pending,
+  estado inicial, duración) y una gráfica de uso con el reparto recuperable / no recuperable.
+- `charts.py` reescrito (`usage_figure`), con reducción de puntos que conserva picos y bajadas.
+- Se elimina la interfaz antigua (tablas de perturbaciones, fallos y acciones, escenarios).
+- README: instrucciones con el entorno virtual y `python3`.
+- Prueba de humo del dashboard (`tests/test_app.py`).
 
 ### 2026-11-21 — PR 1: motor adaptado al nuevo AGENTS.md
 - `AGENTS.md` nuevo versionado; la versión anterior se conserva en `AGENTS.md.old`.
