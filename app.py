@@ -141,15 +141,15 @@ with st.sidebar.expander("Parámetros del sistema", expanded=False):
     observation = st.slider("Umbral de observación (%)", 0.0, 100.0, d.observation_pct, 0.5, key=k + "obs")
     critical = st.slider("Umbral crítico (%)", 0.0, 100.0, d.critical_pct, 0.5, key=k + "crit")
     sample = st.number_input("Periodo de muestreo / evaluación T (s)", 1, 600, d.sample_period_s, key=k + "T")
-    pending = st.number_input("Confirmación (pending) (s)", 0, 3600, d.pending_s, 15, key=k + "pend")
+    pending = st.number_input("Periodo pending de Grafana (s)", 0, 4 * 3600, d.pending_s, 60, key=k + "pend")
     req = st.number_input("Retardo Request Ansible (s)", 0, 3600, d.request_delay_s, key=k + "req")
     c1, c2 = st.columns(2)
     ex_min = c1.number_input("Ejecución Ansible mín (s)", 0, 3600, d.exec_delay_min_s, key=k + "exmin")
     ex_max = c2.number_input("Ejecución Ansible máx (s)", 0, 3600, d.exec_delay_max_s, key=k + "exmax")
-    eff = st.slider("Eficiencia del prune (fracción de V-rec liberada)", 0.0, 1.0, d.prune_efficiency, 0.05,
-                    key=k + "eff")
-    repeat_h = st.number_input("Intervalo de repetición (h)", 0.0, 48.0, d.repeat_interval_s / 3600, 0.5,
-                               key=k + "rep")
+    prune_gb = st.number_input("GB que elimina el prune (máx., limitado a lo recuperable)", 0.0, 10000.0,
+                               d.prune_gb, 1.0, key=k + "prgb")
+    repeat_min = st.number_input("Tiempo que se ignora la alerta entre prunes (min)", 0, 48 * 60,
+                                 d.repeat_interval_s // 60, 15, key=k + "rep")
     fails = st.number_input("Prunes fallidos consecutivos antes de escalar", 1, 10, d.failures_to_escalate,
                             key=k + "fails")
 
@@ -255,12 +255,12 @@ try:
         request_delay_s=int(req),
         exec_delay_min_s=int(ex_min),
         exec_delay_max_s=int(ex_max),
-        repeat_interval_s=int(round(repeat_h * 3600)),
+        repeat_interval_s=int(repeat_min) * 60,
         admin_delay_min_s=int(adm_min) * 60,
         admin_delay_max_s=int(adm_max) * 60,
         initial_pct=float(initial),
         initial_reclaimable_frac=float(rec_frac),
-        prune_efficiency=float(eff),
+        prune_gb=float(prune_gb),
         failures_to_escalate=int(fails),
         duration_s=int(duration_min) * 60,
     )

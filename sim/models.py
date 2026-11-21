@@ -10,6 +10,7 @@ import numpy as np
 class DistKind(str, Enum):
     STEP = "escalón"
     RAMP = "rampa"
+    DEPLOY = "despliegue"
 
 
 class Component(str, Enum):
@@ -33,6 +34,9 @@ class Disturbance:
       `every_min` minutos mientras t < `end_min`. `amount` puede ser negativo
       (p. ej. borrado de ficheros temporales).
     - RAMP: suma `amount` GB/min de forma continua entre `start_min` y `end_min`.
+    - DEPLOY: como STEP, pero cada escalón es una imagen nueva de `amount` GB que pasa a
+      estar en uso (no recuperable) y la imagen anterior pasa a recuperable (la mueve el
+      motor). `reclaimable` se ignora.
     """
 
     kind: DistKind
@@ -43,11 +47,14 @@ class Disturbance:
     every_min: float = 0.0
     label: str = ""
 
-    def add_to(self, d_rec: np.ndarray, d_nonrec: np.ndarray, dt_s: int) -> None:
+    def add_to(self, d_rec: np.ndarray, d_nonrec: np.ndarray, d_deploy: np.ndarray, dt_s: int) -> None:
         n = len(d_rec)
-        target = d_rec if self.reclaimable else d_nonrec
+        if self.kind == DistKind.DEPLOY:
+            target = d_deploy
+        else:
+            target = d_rec if self.reclaimable else d_nonrec
         end_s = (self.end_min if self.end_min is not None else n * dt_s / 60) * 60
-        if self.kind == DistKind.STEP:
+        if self.kind in (DistKind.STEP, DistKind.DEPLOY):
             t = self.start_min * 60
             while True:
                 i = int(round(t / dt_s))
@@ -63,6 +70,49 @@ class Disturbance:
             i1 = min(n, int(round(end_s / dt_s)))
             if i1 > i0:
                 target[i0:i1] += self.amount / 60.0 * dt_s
+
+
+@dataclass(frozen=True)
+class DisturbanceProfile:
+    """Perturbaciones externas por tipo (AGENTS.md, sección Disturbances).
+
+    Cada tipo tiene su clase fija:
+    - Despliegues: escalones; la imagen nueva queda en uso y la anterior pasa a recuperable.
+    - Logs sin rotación: rampa, no recuperable.
+    - Builds de imágenes: escalones, recuperables.
+    - Crecimiento de volúmenes/BD: rampa, no recuperable (satura Ansible).
+    - Ficheros temporales en contenedores: escalones, no recuperables.
+
+    Los escalones se producen cada `*_every_min` minutos empezando en t = `*_every_min`.
+    Un tipo queda desactivado si su cantidad o su periodo es 0.
+    """
+
+    deploy_gb: float = 2.0
+    deploy_every_min: float = 30.0
+    logs_gb_per_min: float = 0.005
+    build_gb: float = 0.0
+    build_every_min: float = 60.0
+    volume_gb_per_min: float = 0.0
+    temp_gb: float = 0.0
+    temp_every_min: float = 60.0
+
+    def to_disturbances(self) -> tuple[Disturbance, ...]:
+        out: list[Disturbance] = []
+
+        def step(kind: DistKind, gb: float, every: float, rec: bool, label: str) -> None:
+            if gb > 0 and every > 0:
+                out.append(Disturbance(kind, every, gb, rec, every_min=every, label=label))
+
+        def ramp(rate: float, label: str) -> None:
+            if rate > 0:
+                out.append(Disturbance(DistKind.RAMP, 0.0, rate, False, label=label))
+
+        step(DistKind.DEPLOY, self.deploy_gb, self.deploy_every_min, False, "Despliegues")
+        ramp(self.logs_gb_per_min, "Logs sin rotación")
+        step(DistKind.STEP, self.build_gb, self.build_every_min, True, "Builds de imágenes")
+        ramp(self.volume_gb_per_min, "Crecimiento de volúmenes/BD")
+        step(DistKind.STEP, self.temp_gb, self.temp_every_min, False, "Ficheros temporales")
+        return tuple(out)
 
 
 @dataclass(frozen=True)

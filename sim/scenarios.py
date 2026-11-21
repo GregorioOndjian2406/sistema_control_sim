@@ -12,7 +12,7 @@ from .models import (
     Failure,
 )
 
-S, R = DistKind.STEP, DistKind.RAMP
+S, R, D = DistKind.STEP, DistKind.RAMP, DistKind.DEPLOY
 
 
 @dataclass(frozen=True)
@@ -29,7 +29,7 @@ class Scenario:
 
 
 def _deployments(start: float, every: float, end: float, gb: float = 2.0) -> Disturbance:
-    return Disturbance(S, start, gb, True, end_min=end, every_min=every, label="Despliegues (imagen anterior recuperable)")
+    return Disturbance(D, start, gb, False, end_min=end, every_min=every, label="Despliegues (imagen anterior recuperable)")
 
 
 def _logs(rate: float, start: float = 0.0, end: float | None = None) -> Disturbance:
@@ -51,9 +51,9 @@ SCENARIOS: dict[str, Scenario] = {
         ),
         Scenario(
             key="spike",
-            name="2. Pico momentáneo < 2 min",
+            name="2. Pico momentáneo < periodo pending",
             description="Ficheros temporales (+3 GB no recuperables) que se borran a los 90 s. "
-            "El uso supera el 80 % menos de 2 min: el temporizador evita la actuación.",
+            "El uso supera el 80 % menos que el periodo pending: el temporizador evita la actuación.",
             duration_min=90,
             initial_pct=78.0,
             initial_reclaimable_frac=0.25,
@@ -91,7 +91,7 @@ SCENARIOS: dict[str, Scenario] = {
             key="fast",
             name="5. Crecimiento muy rápido (> 5 GB/min)",
             description="Bucle de builds escribiendo 6 GB/min durante 8 min. El tiempo muerto "
-            "(~3-4 min) es mayor que el margen: se alcanza el 95 % y el 100 %.",
+            "(~31 min) es mayor que el margen: se alcanza el 95 % y el 100 %.",
             duration_min=60,
             initial_pct=60.0,
             initial_reclaimable_frac=0.25,

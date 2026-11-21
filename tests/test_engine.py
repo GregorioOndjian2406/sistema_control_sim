@@ -10,6 +10,7 @@ from sim import (
     AdminPolicy,
     Component,
     Disturbance,
+    DisturbanceProfile,
     DistKind,
     Failure,
     Params,
@@ -40,8 +41,8 @@ def test_normal_sawtooth_bounded():
     assert r.metrics["prunes"] >= 2
     assert r.metrics["outages"] == 0
     assert r.metrics["max_usage_pct"] < 90
-    # Tiempo muerto de unos 3-4 min
-    assert 120 <= r.metrics["dead_time_mean_s"] <= 5 * 60
+    # Tiempo muerto ≈ 31-35 min (dominado por el periodo pending de 30 min)
+    assert 30 * 60 <= r.metrics["dead_time_mean_s"] <= 35 * 60
 
 
 def test_short_spike_no_actuation():
@@ -102,9 +103,11 @@ def test_volume_clamped_to_capacity():
 
 
 def test_prune_only_frees_reclaimable():
-    p = replace(Params(), duration_s=1800, initial_pct=85, initial_reclaimable_frac=0.5, prune_efficiency=1.0)
+    # 42.5 GB recuperables, el prune podría eliminar 60 GB: solo libera los 42.5
+    p = replace(Params(), duration_s=3600, initial_pct=85, initial_reclaimable_frac=0.5, prune_gb=60.0)
     r = simulate(SimConfig(p, admin_policy=AdminPolicy(enabled=False)))
     end = r.timeseries.iloc[-1]
+    assert r.metrics["prunes"] == 1
     assert end["rec_gb"] == pytest.approx(0.0)
     assert end["nonrec_gb"] == pytest.approx(42.5)
 
@@ -139,3 +142,72 @@ def test_deterministic_with_seed():
 def test_invalid_params():
     with pytest.raises(ValueError):
         simulate(SimConfig(replace(Params(), exec_delay_min_s=200, exec_delay_max_s=10)))
+
+
+# ------------------------------------------------------------------ nuevo AGENTS.md
+
+
+def quiet(**kw):
+    return SimConfig(replace(Params(), **kw), admin_policy=AdminPolicy(enabled=False))
+
+
+def test_default_pending_is_30_min():
+    assert Params().pending_s == 30 * 60
+    r = simulate(quiet(duration_s=3 * 3600, initial_pct=85))
+    fired = r.events[r.events["tipo"] == E.EV_FIRED]["t_s"]
+    assert fired.iloc[0] == 30 * 60
+
+
+def test_prune_frees_fixed_gb():
+    # 42.5 GB recuperables y prune de 10 GB: libera exactamente 10 GB
+    r = simulate(quiet(duration_s=3600, initial_pct=85, initial_reclaimable_frac=0.5, prune_gb=10.0))
+    end = r.timeseries.iloc[-1]
+    assert end["rec_gb"] == pytest.approx(32.5)
+    assert end["usage_pct"] == pytest.approx(75.0)
+
+
+def test_deployment_moves_previous_image_to_reclaimable():
+    # Despliegues de 2 GB cada 10 min durante 30 min (3 despliegues)
+    d = (Disturbance(DistKind.DEPLOY, 10, 2.0, False, end_min=31, every_min=10),)
+    cfg = SimConfig(replace(Params(), duration_s=40 * 60, initial_pct=50, initial_reclaimable_frac=0.0),
+                    d, admin_policy=AdminPolicy(enabled=False))
+    end = simulate(cfg).timeseries.iloc[-1]
+    # Cada despliegue suma 2 GB; la imagen en uso (2 GB) sigue siendo no recuperable
+    assert end["rec_gb"] + end["nonrec_gb"] == pytest.approx(56.0)
+    assert end["rec_gb"] == pytest.approx(6.0)
+    assert end["nonrec_gb"] == pytest.approx(50.0)
+
+
+def test_profile_builds_one_disturbance_per_active_type():
+    prof = DisturbanceProfile(deploy_gb=2, deploy_every_min=30, logs_gb_per_min=0.01, build_gb=0,
+                              volume_gb_per_min=0.02, temp_gb=1, temp_every_min=0)
+    kinds = [(x.kind, x.reclaimable) for x in prof.to_disturbances()]
+    assert kinds == [(DistKind.DEPLOY, False), (DistKind.RAMP, False), (DistKind.RAMP, False)]
+
+
+def test_regime_steady_band():
+    # Sin perturbaciones: 60 % está a 20 puntos de θi → transitorio; 77 % → estacionario
+    r = simulate(quiet(duration_s=600, initial_pct=60))
+    assert (r.timeseries["regime"] == E.Regime.TRANSIENT).all()
+    r = simulate(quiet(duration_s=600, initial_pct=77))
+    assert (r.timeseries["regime"] == E.Regime.STEADY).all()
+    assert r.metrics["time_steady_s"] == pytest.approx(601)
+
+
+def test_regime_follows_usage():
+    r = run("normal")
+    ts = r.timeseries
+    steady = (ts["usage_pct"] - ts["theta_pct"]).abs() <= 5
+    assert ((ts["regime"] == E.Regime.STEADY) == steady).all()
+    assert count(r, E.EV_REGIME) >= 2
+
+
+def test_escalates_after_two_failed_prunes():
+    # Casi todo no recuperable: cada prune falla; 2.ª notificación tras el 2.º prune
+    p = replace(Params(), duration_s=12 * 3600, initial_pct=90, initial_reclaimable_frac=0.02,
+                repeat_interval_s=60 * 60)
+    r = simulate(SimConfig(p, admin_policy=AdminPolicy(enabled=False)))
+    execs = r.events[r.events["tipo"] == E.EV_EXEC]["t_s"]
+    esc = r.events[r.events["tipo"] == E.EV_ESCALATION]["t_s"]
+    assert len(execs) >= 2
+    assert esc.min() == execs.iloc[1]

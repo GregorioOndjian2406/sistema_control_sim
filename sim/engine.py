@@ -15,7 +15,14 @@ from .models import (
     Disturbance,
     Failure,
 )
-from .params import Params
+from .params import STEADY_BAND_PCT, Params
+
+
+class Regime(IntEnum):
+    """Régimen del sistema: estacionario si |uso − θi| <= STEADY_BAND_PCT, si no transitorio."""
+
+    STEADY = 0
+    TRANSIENT = 1
 
 
 class State(IntEnum):
@@ -40,6 +47,7 @@ EV_NODATA = "sin datos"
 EV_CRITICAL = "crítico"
 EV_OUTAGE = "caída del servicio"
 EV_RECOVERED = "servicio recuperado"
+EV_REGIME = "régimen"
 EV_INFO = "info"
 
 
@@ -84,8 +92,9 @@ class _Simulator:
         # Perturbaciones precalculadas (GB añadidos en cada paso)
         self.d_rec = np.zeros(self.n)
         self.d_nonrec = np.zeros(self.n)
+        self.d_deploy = np.zeros(self.n)  # GB de la imagen nueva en cada despliegue
         for d in cfg.disturbances:
-            d.add_to(self.d_rec, self.d_nonrec, self.dt)
+            d.add_to(self.d_rec, self.d_nonrec, self.d_deploy, self.dt)
 
         # Disponibilidad de los bloques
         self.prom_up = np.ones(self.n, dtype=bool)
@@ -108,6 +117,11 @@ class _Simulator:
         v0 = p.capacity_gb * p.initial_pct / 100.0
         self.v_rec = v0 * p.initial_reclaimable_frac
         self.v_nonrec = v0 - self.v_rec
+        # Imagen en uso antes del primer despliegue: se supone del mismo tamaño que la
+        # primera imagen desplegada y ya incluida en los datos no recuperables iniciales.
+        deploys = self.d_deploy[self.d_deploy > 0]
+        self.current_image_gb = float(deploys[0]) if deploys.size else 0.0
+        self.regime: Regime | None = None
 
         # Estado del controlador
         self.theta = p.threshold_pct
@@ -145,6 +159,14 @@ class _Simulator:
     def apply_disturbance(self, i: int) -> None:
         cap = self.p.capacity_gb
         add_r, add_n = self.d_rec[i], self.d_nonrec[i]
+        new_image = self.d_deploy[i]
+        if new_image > 0:
+            # La imagen anterior deja de estar en uso: pasa a ser recuperable.
+            moved = min(self.current_image_gb, self.v_nonrec)
+            self.v_nonrec -= moved
+            self.v_rec += moved
+            add_n += new_image
+            self.current_image_gb = new_image
         self.v_rec = max(0.0, self.v_rec + add_r)
         self.v_nonrec = max(0.0, self.v_nonrec + add_n)
         overflow = self.v_rec + self.v_nonrec - cap
@@ -188,7 +210,7 @@ class _Simulator:
             self.log(t, EV_ANSIBLE_FAIL, "Ansible no disponible: 'docker system prune -f' no se ejecutó")
             freed = 0.0
         else:
-            freed = self.v_rec * self.p.prune_efficiency
+            freed = min(self.p.prune_gb, self.v_rec)
             self.v_rec -= freed
             self.counts["prunes"] += 1
             self.log(
@@ -337,6 +359,17 @@ class _Simulator:
         else:
             self.critical_notified = False
 
+    # ------------------------------------------------------------------ régimen
+    def update_regime(self, t: float, pct: float) -> Regime:
+        reg = Regime.STEADY if abs(pct - self.theta) <= STEADY_BAND_PCT else Regime.TRANSIENT
+        if reg != self.regime:
+            if self.regime is not None:
+                nombre = "estacionario" if reg == Regime.STEADY else "transitorio"
+                self.log(t, EV_REGIME, f"Uso {pct:.1f} % (θi {self.theta:.1f} % ± {STEADY_BAND_PCT:.0f}): "
+                                       f"régimen {nombre}")
+            self.regime = reg
+        return reg
+
     # ------------------------------------------------------------------ bucle
     def run(self) -> SimResult:
         p, n, dt = self.p, self.n, self.dt
@@ -351,6 +384,7 @@ class _Simulator:
         state = np.empty(n, dtype=np.int8)
         theta = np.empty(n)
         ansible_running = np.zeros(n, dtype=np.int8)
+        regime = np.empty(n, dtype=np.int8)
 
         for i in range(n):
             t = float(t_arr[i])
@@ -370,6 +404,7 @@ class _Simulator:
                 self.in_outage = False
                 self.log(t, EV_RECOVERED, f"Uso {pct:.1f} %: servicio recuperado")
 
+            regime[i] = int(self.update_regime(t, pct))
             usage[i] = pct
             measured[i] = self.measured
             rec[i] = self.v_rec
@@ -392,6 +427,7 @@ class _Simulator:
                 "state": state,
                 "theta_pct": theta,
                 "ansible_running": ansible_running,
+                "regime": regime,
                 "prom_up": self.prom_up.astype(np.int8),
                 "ansible_up": self.ansible_up.astype(np.int8),
             }
@@ -404,6 +440,8 @@ class _Simulator:
             "prunes": self.counts["prunes"],
             "escalations": self.counts["escalations"],
             "fires": self.counts["fires"],
+            "time_steady_s": float((regime == Regime.STEADY).sum() * dt),
+            "time_transient_s": float((regime == Regime.TRANSIENT).sum() * dt),
             "outages": self.counts["outages"],
             "time_in_outage_s": float((usage >= 100.0 - 1e-9).sum() * dt),
             "dead_time_mean_s": float(np.mean(self.dead_times)) if self.dead_times else None,

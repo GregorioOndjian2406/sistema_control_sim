@@ -33,6 +33,15 @@ streamlit run app.py
 
 Se abre en <http://localhost:8501>.
 
+También se puede ejecutar el motor desde la línea de comandos (sin interfaz), útil para probar
+el modelo:
+
+```bash
+python -m sim                          # valores por defecto: 48 h, θi = 80 %, prune 20 GB
+python -m sim --help                   # todos los parámetros
+python -m sim --volumen 0.05 --horas 24 --eventos 60   # BD creciendo: saturación de Ansible
+```
+
 ## Uso
 
 1. **Barra lateral**: elige un escenario (1-7), la duración y la semilla aleatoria. En
@@ -63,7 +72,7 @@ Se abre en <http://localhost:8501>.
 | # | Escenario | Qué muestra |
 |---|-----------|-------------|
 | 1 | Operación normal | Despliegues de 2 GB cada 30 min + logs: diente de sierra acotado. |
-| 2 | Pico momentáneo < 2 min | +3 GB temporales durante 90 s: el temporizador evita actuar. |
+| 2 | Pico momentáneo < periodo pending | +3 GB temporales durante 90 s: el temporizador evita actuar. |
 | 3 | Ráfaga de despliegues | 10 × 2 GB en 10 min: uso máximo durante el tiempo muerto. |
 | 4 | Saturación de Ansible | BD creciendo: prunes casi inútiles, anti-chattering y escalado; el admin libera 20 GB. |
 | 5 | Crecimiento muy rápido | 6 GB/min: se alcanzan el 95 % y el 100 %. |
@@ -71,6 +80,58 @@ Se abre en <http://localhost:8501>.
 | 7 | Ansible caído | El controlador dispara sin efecto y escala; el admin libera espacio. |
 
 ## Modelo y decisiones de diseño
+
+### Rediseño según el nuevo AGENTS.md (en curso)
+
+El nuevo `AGENTS.md` pide un dashboard **simple**. Se desarrolla en PRs pequeños contra `tst`,
+cada uno probado por el usuario antes de continuar:
+
+1. Motor adaptado a la nueva especificación + pruebas ← **este PR**
+2. Dashboard simple: controles + gráfica estática
+3. Reproducción animada
+4. Contador de alertas y notificaciones
+5. Indicador estacionario/transitorio + bandas en la gráfica
+6. Fallos internos (Prometheus / Ansible caídos) y administrador simulado
+7. Eliminación del código antiguo y README final
+
+Decisiones tomadas con el usuario para el rediseño:
+
+- **Reconstruir simple reutilizando el motor** `sim/`; se eliminará la interfaz extra (tablas,
+  parámetros avanzados, escenarios).
+- **Periodo pending de Grafana: 30 min por defecto, editable** (`AGENTS.md` se contradice: la
+  sección *Controller* dice 2 min y la de *Transient state* 30 min; se toma 30 min, coherente con
+  el tiempo muerto ≈ 31 min y la tabla de sobreimpulso).
+- **Prune de GB fijos, limitado**: cada `docker system prune -f` libera `min(X GB, V_rec)`
+  (antes: una fracción de V_rec). Por defecto X = 20 GB. Si casi todo es no recuperable, el prune
+  apenas libera espacio (saturación del actuador).
+- **Tiempo que se ignora la alerta** = enfriamiento entre prunes automáticos (antiguo intervalo
+  de repetición), en minutos, por defecto **240 min**.
+- **Perturbaciones por tipo** (`DisturbanceProfile`), cada una con su clase fija:
+  despliegues (escalones), logs sin rotación (rampa, no recuperable), builds (escalones,
+  recuperables), volúmenes/BD (rampa, no recuperable) y ficheros temporales (escalones, no
+  recuperables). Valores por defecto: despliegues de 2 GB cada 30 min y logs 0.005 GB/min.
+- **Despliegues realistas**: la imagen nueva queda en uso (no recuperable) y la anterior pasa a
+  recuperable. Se supone que antes del primer despliegue ya hay una imagen del mismo tamaño en uso,
+  incluida en los datos no recuperables iniciales. Con imágenes de tamaño constante el efecto neto
+  es +X GB recuperables por despliegue.
+- **Régimen estacionario/transitorio**: el sistema está en régimen **estacionario** cuando el uso
+  real está a **±5 puntos porcentuales** del set point (75-85 % con θi = 80 %) y **transitorio** en
+  cualquier otro caso. La banda es fija (constante `STEADY_BAND_PCT`). Esta definición sustituye a
+  la de `AGENTS.md` (que empieza el transitorio al cruzar el 80 %).
+- **Escalado al admin tras 2 prunes fallidos consecutivos** (se mantiene); con uso ≥ 95 % se
+  notifica inmediatamente.
+- **Estado inicial editable**: uso inicial 60 % y fracción recuperable 25 % por defecto.
+- **Duración seleccionable**, por defecto **48 h**. Paso de simulación dt = 1 s (10 días se
+  simulan en < 1 s).
+- **Reproducción animada** con un bucle de Streamlit (`st.fragment`): gráfica, indicador de
+  régimen y contador de alertas se actualizan juntos.
+- **Indicador de régimen**: insignia ESTACIONARIO/TRANSITORIO en el instante actual + bandas
+  sombreadas en la gráfica.
+- **Fallos y administrador** como interruptores simples en un PR posterior.
+- **Flujo de trabajo**: una rama por entrega desde `tst`, publicada en `origin`; el usuario abre
+  el PR, lo prueba y lo fusiona antes de la siguiente.
+
+### Decisiones de la versión piloto
 
 Decisiones tomadas con el usuario:
 
@@ -80,8 +141,8 @@ Decisiones tomadas con el usuario:
 - **Administrador simulado + manual**: el admin simulado responde a cada notificación tras un
   retardo aleatorio (15-60 min) con una acción configurable; además el usuario puede programar
   acciones manuales.
-- **Anti-chattering global**: no se lanza un prune automático antes de que pase el intervalo de
-  repetición (4 h) desde el anterior, aunque la alerta se haya resuelto entretanto. Si la alerta
+- **Anti-chattering global**: no se lanza un prune automático antes de que pase el tiempo que se
+  ignora la alerta (240 min) desde el anterior, aunque la alerta se haya resuelto entretanto. Si la alerta
   se dispara dentro de ese intervalo se registra *prune bloqueado* y u = 0; cuando el intervalo
   vence y la alerta sigue activa, se envía la orden.
 - **Escalado tras prunes fallidos**: parámetro editable *prunes fallidos consecutivos antes de
@@ -95,10 +156,10 @@ Detalles del modelo (`sim/engine.py`):
   último valor. Con Prometheus caído el valor medido es *sin datos*, el controlador pasa a
   `SIN DATOS`, u = 0 y se notifica al admin una vez.
 - Controlador on-off con temporizador: `NORMAL → PENDIENTE` cuando e > 0, `→ DISPARADA` si e > 0
-  se mantiene durante 2 min, y vuelve a `NORMAL` cuando e ≤ 0. u(t) = 1 mientras la alerta está
+  se mantiene durante el periodo pending (30 min), y vuelve a `NORMAL` cuando e ≤ 0. u(t) = 1 mientras la alerta está
   disparada y se ha enviado la orden (no silenciada ni bloqueada).
 - Proceso: tras el retardo de Request Ansible (30 s) y un retardo de ejecución aleatorio
-  (10 s-2 min), `V_rec ← V_rec · (1 − eficiencia)`. Si Ansible está caído al empezar, no libera
+  (10 s-2 min), `V_rec ← V_rec − min(prune_gb, V_rec)`. Si Ansible está caído al empezar, no libera
   nada. Solo hay una ejecución de Ansible a la vez.
 - Verificación: tras cada prune, si el uso sigue > θi cuenta como fallo; al llegar al número de
   fallos configurado se notifica al admin. Con uso medido ≥ 95 % se notifica inmediatamente.
@@ -107,8 +168,10 @@ Detalles del modelo (`sim/engine.py`):
   cambiar el umbral θi y silenciar la alerta X min (sin órdenes automáticas ni notificaciones).
   Mientras el admin tiene una respuesta pendiente, las nuevas notificaciones no generan otra.
 - Tiempo muerto: desde la primera muestra por encima de θi hasta la bajada del disco tras el prune.
-- Perturbación "despliegue": se modela como un escalón **recuperable** (la imagen nueva sustituye
-  a la anterior, que pasa a ser recuperable; el efecto neto es +tamaño recuperable).
+- Perturbación "despliegue" (tipo `despliegue`): la imagen nueva se suma como no recuperable y la
+  imagen anterior se mueve de no recuperable a recuperable.
+- Régimen: columna `regime` de las series (0 = estacionario, 1 = transitorio), eventos de tipo
+  `régimen` en cada cambio y métricas `time_steady_s` / `time_transient_s`.
 
 ## Estructura del proyecto
 
@@ -119,6 +182,7 @@ sim/
   params.py         Parámetros del sistema (dataclass Params)
   models.py         Perturbaciones, fallos y acciones del administrador
   engine.py         Motor de simulación (simulate(SimConfig) -> SimResult)
+  __main__.py       Ejecución por línea de comandos (python -m sim)
   scenarios.py      Escenarios predefinidos 1-7
 tests/              Pruebas (pytest)
 requirements.txt    Dependencias de ejecución
@@ -133,6 +197,20 @@ python -m pytest
 ```
 
 ## Registro de cambios
+
+### 2026-11-21 — PR 1: motor adaptado al nuevo AGENTS.md
+- `AGENTS.md` nuevo versionado; la versión anterior se conserva en `AGENTS.md.old`.
+- Periodo pending por defecto 30 min (antes 2 min); tiempo muerto ≈ 31-32 min.
+- Prune de GB fijos (`Params.prune_gb`, 20 GB, limitado a V_rec) en lugar de la eficiencia.
+- Tiempo que se ignora la alerta entre prunes: 240 min (antes 4 h, mismo valor).
+- Duración por defecto 48 h.
+- Nueva perturbación `despliegue` (imagen anterior → recuperable) y `DisturbanceProfile` con un
+  parámetro por tipo de perturbación.
+- Régimen estacionario/transitorio (±5 puntos de θi) en series, eventos y métricas.
+- CLI `python -m sim`.
+- Interfaz actual adaptada mínimamente (GB del prune, tiempo ignorado en min, pending editable
+  hasta 4 h); se sustituirá en el PR 2.
+- Pruebas actualizadas y nuevas (pending 30 min, prune fijo, despliegues, régimen, escalado).
 
 ### 2026-11-06
 - Creación del proyecto: motor de simulación (`sim/`), interfaz Streamlit (`app.py`), gráficas
