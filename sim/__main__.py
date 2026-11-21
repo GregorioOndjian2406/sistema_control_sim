@@ -38,6 +38,7 @@ def main() -> None:
     a("--volumen", type=float, default=d.volume_gb_per_min, help="GB/min")
     a("--temp-gb", type=float, default=d.temp_gb)
     a("--temp-cada", type=float, default=d.temp_every_min, help="min")
+    a("--variabilidad", type=float, default=0.0, help="aleatoriedad ±%% de perturbaciones y prune (0 = exacto)")
     a("--semilla", type=int, default=1)
     a("--eventos", type=int, default=40, help="nº máximo de eventos a mostrar (0 = ninguno)")
     args = ap.parse_args()
@@ -48,6 +49,7 @@ def main() -> None:
         initial_pct=args.uso_inicial,
         initial_reclaimable_frac=args.frac_rec,
         prune_gb=args.prune_gb,
+        prune_variability=args.variabilidad / 100.0,
         repeat_interval_s=int(round(args.ignorar_min * 60)),
         pending_s=int(round(args.pending_min * 60)),
         duration_s=int(round(args.horas * 3600)),
@@ -56,7 +58,7 @@ def main() -> None:
         args.despliegue_gb, args.despliegue_cada, args.logs, args.build_gb, args.build_cada,
         args.volumen, args.temp_gb, args.temp_cada,
     )
-    res = simulate(SimConfig(params, prof.to_disturbances(), admin_policy=AdminPolicy(enabled=False),
+    res = simulate(SimConfig(params, prof.to_disturbances(args.variabilidad / 100.0), admin_policy=AdminPolicy(enabled=False),
                              seed=args.semilla))
     m = res.metrics
     print(f"Uso máximo ............... {m['max_usage_pct']:.1f} %")

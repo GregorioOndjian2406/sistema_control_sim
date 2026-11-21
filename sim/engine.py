@@ -93,8 +93,12 @@ class _Simulator:
         self.d_rec = np.zeros(self.n)
         self.d_nonrec = np.zeros(self.n)
         self.d_deploy = np.zeros(self.n)  # GB de la imagen nueva en cada despliegue
-        for d in cfg.disturbances:
-            d.add_to(self.d_rec, self.d_nonrec, self.d_deploy, self.dt)
+        # Cada perturbación y el prune tienen su propio flujo aleatorio derivado de la semilla:
+        # cambiar una perturbación no altera los valores aleatorios de las demás.
+        for k, d in enumerate(cfg.disturbances):
+            d.add_to(self.d_rec, self.d_nonrec, self.d_deploy, self.dt,
+                     rng=np.random.default_rng([cfg.seed, 1, k]))
+        self.prune_rng = np.random.default_rng([cfg.seed, 2])
 
         # Disponibilidad de los bloques
         self.prom_up = np.ones(self.n, dtype=bool)
@@ -210,7 +214,11 @@ class _Simulator:
             self.log(t, EV_ANSIBLE_FAIL, "Ansible no disponible: 'docker system prune -f' no se ejecutó")
             freed = 0.0
         else:
-            freed = min(self.p.prune_gb, self.v_rec)
+            target = self.p.prune_gb
+            v = self.p.prune_variability
+            if v > 0:
+                target *= self.prune_rng.uniform(1.0 - v, 1.0 + v)
+            freed = min(target, self.v_rec)
             self.v_rec -= freed
             self.counts["prunes"] += 1
             self.log(

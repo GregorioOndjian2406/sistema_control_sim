@@ -4,6 +4,7 @@ Ejecutar con:  streamlit run app.py
 """
 from __future__ import annotations
 
+import random
 import time
 
 import pandas as pd
@@ -16,7 +17,6 @@ from sim import AdminPolicy, DisturbanceProfile, Params, SimConfig, State, simul
 
 st.set_page_config(page_title="Control de disco Docker", page_icon="💽", layout="wide")
 
-SEED = 1  # semilla fija de los retardos aleatorios de Ansible
 MAX_TOASTS = 3  # notificaciones emergentes por fotograma (el resto se resume)
 FRAME_S = 0.2  # intervalo de refresco de la animación (s reales)
 PLOT_POINTS = 1000  # puntos de la gráfica (se conservan picos y bajadas)
@@ -71,6 +71,23 @@ with st.sidebar.expander("Estado inicial", expanded=False):
     rec_pct = st.slider("Parte recuperable del uso inicial (%)", 0, 100,
                         int(round(P.initial_reclaimable_frac * 100)), 5)
 
+def new_seed() -> None:
+    st.session_state["seed"] = random.randint(0, 99_999)
+    st.session_state["force_run"] = True
+
+
+with st.sidebar.expander("Aleatoriedad", expanded=True):
+    random_on = st.checkbox("Valores aleatorios", value=True,
+                            help="Tamaño e intervalo de los escalones, ritmo de las rampas y GB del prune "
+                                 "varían alrededor del valor configurado. Desactivado: comportamiento exacto.")
+    variability = st.slider("Variabilidad (± %)", 0, 100, 30, 5, disabled=not random_on,
+                            help="Cada valor se elige al azar entre valor·(1 − v) y valor·(1 + v).")
+    c1, c2 = st.columns([3, 1], vertical_alignment="bottom")
+    seed = c1.number_input("Semilla", 0, 99_999, 1, key="seed",
+                           help="La misma semilla da la misma simulación (para comparar cambios de parámetros).")
+    c2.button("🎲", on_click=new_seed, help="Nueva semilla aleatoria y volver a simular", width="stretch")
+
+v = variability / 100.0 if random_on else 0.0
 duration_h = st.sidebar.number_input("Duración simulada (h)", 1, 30 * 24, P.duration_s // 3600, 1)
 run_clicked = st.sidebar.button("▶ Simular", type="primary", width="stretch")
 
@@ -82,6 +99,7 @@ try:
         pending_s=int(pending_min) * 60,
         repeat_interval_s=int(ignore_min) * 60,
         prune_gb=float(prune_gb),
+        prune_variability=v,
         initial_pct=float(initial),
         initial_reclaimable_frac=rec_pct / 100.0,
         duration_s=int(duration_h) * 3600,
@@ -92,10 +110,10 @@ except ValueError as exc:
     st.stop()
 
 profile = DisturbanceProfile(deploy_gb, deploy_every, logs, build_gb, build_every, volume, temp_gb, temp_every)
-cfg = SimConfig(params, profile.to_disturbances(), admin_policy=AdminPolicy(enabled=False), seed=SEED)
+cfg = SimConfig(params, profile.to_disturbances(v), admin_policy=AdminPolicy(enabled=False), seed=int(seed))
 
 ss = st.session_state
-if run_clicked or "result" not in ss:
+if run_clicked or ss.pop("force_run", False) or "result" not in ss:
     with st.spinner("Simulando…"):
         res = simulate(cfg)
     ss["result"], ss["cfg_run"], ss["ts_plot"] = res, cfg, decimate(res.timeseries, PLOT_POINTS)

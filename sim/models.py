@@ -26,6 +26,9 @@ class AdminActionType(str, Enum):
     SILENCE = "silenciar alerta (min)"
 
 
+RAMP_SEGMENT_MIN = 15.0  # con aleatoriedad, el ritmo de las rampas cambia cada 15 min
+
+
 @dataclass(frozen=True)
 class Disturbance:
     """Perturbación externa que entra en el punto suma.
@@ -37,6 +40,10 @@ class Disturbance:
     - DEPLOY: como STEP, pero cada escalón es una imagen nueva de `amount` GB que pasa a
       estar en uso (no recuperable) y la imagen anterior pasa a recuperable (la mueve el
       motor). `reclaimable` se ignora.
+
+    `variability` (0-1) añade aleatoriedad, uniforme en [x·(1 − v), x·(1 + v)]:
+    - escalones: tamaño de cada escalón e intervalo hasta el siguiente (y el instante del primero);
+    - rampas: el ritmo cambia cada `RAMP_SEGMENT_MIN` minutos.
     """
 
     kind: DistKind
@@ -46,30 +53,42 @@ class Disturbance:
     end_min: float | None = None
     every_min: float = 0.0
     label: str = ""
+    variability: float = 0.0
 
-    def add_to(self, d_rec: np.ndarray, d_nonrec: np.ndarray, d_deploy: np.ndarray, dt_s: int) -> None:
+    def add_to(self, d_rec: np.ndarray, d_nonrec: np.ndarray, d_deploy: np.ndarray, dt_s: int,
+               rng: np.random.Generator | None = None) -> None:
         n = len(d_rec)
+        v = self.variability if rng is not None else 0.0
+
+        def jitter(x: float) -> float:
+            return x * rng.uniform(1.0 - v, 1.0 + v) if v > 0 else x
+
         if self.kind == DistKind.DEPLOY:
             target = d_deploy
         else:
             target = d_rec if self.reclaimable else d_nonrec
         end_s = (self.end_min if self.end_min is not None else n * dt_s / 60) * 60
         if self.kind in (DistKind.STEP, DistKind.DEPLOY):
-            t = self.start_min * 60
+            t = jitter(self.start_min * 60)
             while True:
                 i = int(round(t / dt_s))
                 if i >= n or (self.every_min > 0 and t >= end_s):
                     break
                 if i >= 0:
-                    target[i] += self.amount
+                    target[i] += jitter(self.amount)
                 if self.every_min <= 0:
                     break
-                t += self.every_min * 60
+                t += max(float(dt_s), jitter(self.every_min * 60))
         else:
             i0 = max(0, int(round(self.start_min * 60 / dt_s)))
             i1 = min(n, int(round(end_s / dt_s)))
             if i1 > i0:
-                target[i0:i1] += self.amount / 60.0 * dt_s
+                if v > 0:
+                    seg = max(1, int(round(RAMP_SEGMENT_MIN * 60 / dt_s)))
+                    for a in range(i0, i1, seg):
+                        target[a:min(a + seg, i1)] += jitter(self.amount) / 60.0 * dt_s
+                else:
+                    target[i0:i1] += self.amount / 60.0 * dt_s
 
 
 @dataclass(frozen=True)
@@ -96,16 +115,18 @@ class DisturbanceProfile:
     temp_gb: float = 0.0
     temp_every_min: float = 60.0
 
-    def to_disturbances(self) -> tuple[Disturbance, ...]:
+    def to_disturbances(self, variability: float = 0.0) -> tuple[Disturbance, ...]:
+        """Perturbaciones activas; `variability` (0-1) las hace aleatorias (ver `Disturbance`)."""
         out: list[Disturbance] = []
+        v = variability
 
         def step(kind: DistKind, gb: float, every: float, rec: bool, label: str) -> None:
             if gb > 0 and every > 0:
-                out.append(Disturbance(kind, every, gb, rec, every_min=every, label=label))
+                out.append(Disturbance(kind, every, gb, rec, every_min=every, label=label, variability=v))
 
         def ramp(rate: float, label: str) -> None:
             if rate > 0:
-                out.append(Disturbance(DistKind.RAMP, 0.0, rate, False, label=label))
+                out.append(Disturbance(DistKind.RAMP, 0.0, rate, False, label=label, variability=v))
 
         step(DistKind.DEPLOY, self.deploy_gb, self.deploy_every_min, False, "Despliegues")
         ramp(self.logs_gb_per_min, "Logs sin rotación")

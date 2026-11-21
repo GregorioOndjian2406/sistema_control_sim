@@ -1,6 +1,7 @@
 """Prueba de humo del dashboard (Streamlit AppTest)."""
 from pathlib import Path
 
+import pytest
 from streamlit.testing.v1 import AppTest
 
 APP = str(Path(__file__).resolve().parents[1] / "app.py")
@@ -87,3 +88,17 @@ def test_counters_and_toasts_during_playback():
     assert len(at.toast) >= 1
     assert not next(m for m in at.metric if m.label == "Prunes ejecutados").value.startswith("0 / ")
     assert any("Prune ejecutado" in m.value for m in at.markdown)
+
+
+def test_random_toggle_and_dice():
+    at = AppTest.from_file(APP, default_timeout=60).run()
+    cfg = at.session_state["cfg_run"]
+    assert cfg.params.prune_variability == pytest.approx(0.3)
+    assert all(d.variability == pytest.approx(0.3) for d in cfg.disturbances)
+    # 🎲: nueva semilla y se vuelve a simular sin pulsar Simular
+    next(b for b in at.button if b.label == "🎲").click().run()
+    assert at.session_state["cfg_run"].seed == at.session_state["seed"]
+    # Desactivar: comportamiento exacto
+    next(c for c in at.checkbox if c.label == "Valores aleatorios").uncheck().run()
+    next(b for b in at.button if "Simular" in b.label).click().run()
+    assert at.session_state["cfg_run"].params.prune_variability == 0

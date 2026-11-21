@@ -25,6 +25,7 @@ class Params:
     initial_pct: float = 60.0
     initial_reclaimable_frac: float = 0.25   # fracción del uso inicial que es recuperable
     prune_gb: float = 20.0                   # GB que elimina un prune (limitado a V-rec)
+    prune_variability: float = 0.0           # 0-1: GB del prune aleatorio en [x·(1−v), x·(1+v)]
     failures_to_escalate: int = 2            # prunes fallidos consecutivos antes de escalar
     duration_s: int = 48 * 3600
     dt_s: int = 1
@@ -36,6 +37,8 @@ class Params:
             raise ValueError("El uso inicial debe estar entre 0 y 100 %")
         if not 0 <= self.initial_reclaimable_frac <= 1:
             raise ValueError("La fracción recuperable debe estar entre 0 y 1")
+        if not 0 <= self.prune_variability <= 1:
+            raise ValueError("La variabilidad del prune debe estar entre 0 y 1")
         if self.prune_gb < 0:
             raise ValueError("Los GB que elimina el prune deben ser >= 0")
         if self.exec_delay_min_s > self.exec_delay_max_s:

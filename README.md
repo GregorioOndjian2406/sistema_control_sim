@@ -44,6 +44,7 @@ el modelo:
 python -m sim                          # valores por defecto: 48 h, θi = 80 %, prune 20 GB
 python -m sim --help                   # todos los parámetros
 python -m sim --volumen 0.05 --horas 24 --eventos 60   # BD creciendo: saturación de Ansible
+python -m sim --variabilidad 30 --semilla 2            # valores aleatorios (±30 %)
 ```
 
 ## Uso del dashboard
@@ -55,6 +56,9 @@ python -m sim --volumen 0.05 --horas 24 --eventos 60   # BD creciendo: saturaci�
    - *Perturbaciones*: una entrada por tipo (despliegues, logs, builds, volúmenes/BD, temporales).
      Cantidad 0 o periodo 0 desactiva el tipo.
    - *Estado inicial*: uso inicial (%) y parte recuperable (%).
+   - *Aleatoriedad*: casilla **Valores aleatorios** (activada por defecto), **Variabilidad (± %)**
+     (30 % por defecto) y **semilla** con botón **🎲** (nueva semilla y vuelve a simular). La misma
+     semilla da siempre la misma simulación. Desactivada la casilla, el comportamiento es exacto.
    - *Duración simulada* (h) y botón **▶ Simular**.
 2. **Reproducción**: tras pulsar *Simular* la simulación queda en pausa en t = 0.
    - **▶ Reproducir / ⏸ Pausa**, **⏮ Reiniciar** y **velocidad** en tiempo simulado por segundo
@@ -109,7 +113,8 @@ cada uno probado por el usuario antes de continuar:
 1. Motor adaptado a la nueva especificación + pruebas ✔
 2. Dashboard simple: controles + gráfica estática ✔
 3. Reproducción animada ✔
-4. Contador de alertas y notificaciones ← **este PR**
+4. Contador de alertas y notificaciones ✔
+   - 4b. Valores aleatorios (petición del usuario tras probar el PR 4) ← **este PR**
 5. Indicador estacionario/transitorio + bandas en la gráfica
 6. Fallos internos (Prometheus / Ansible caídos) y administrador simulado
 7. Eliminación del código antiguo y README final
@@ -151,7 +156,7 @@ Decisiones tomadas con el usuario para el rediseño:
 - **Dashboard (PR 2)**: controles en la **barra lateral agrupada**; gráfica de **uso con el
   reparto recuperable / no recuperable** y líneas en θi, 95 % y 100 %; el nuevo dashboard
   **sustituye a `app.py`** (el antiguo queda en el historial de git). Semilla aleatoria fija (1),
-  no visible en la interfaz. Sliders para porcentajes y campos numéricos para GB y minutos.
+  no visible en la interfaz (sustituida por la semilla editable del PR 4b). Sliders para porcentajes y campos numéricos para GB y minutos.
 - **Reproducción (PR 3)**: ▶/⏸, ⏮, velocidad en *tiempo simulado por segundo* (1 h/s por
   defecto) y slider para saltar; empieza en pausa tras *Simular*. Línea que crece hasta el instante
   actual con el eje completo. Lectura en vivo de tiempo, uso, GB y estado del controlador.
@@ -164,6 +169,14 @@ Decisiones tomadas con el usuario para el rediseño:
   en vivo con el total al lado; notificaciones emergentes + lista de últimos eventos; marcadores
   en la gráfica. *Alertas disparadas* cuenta también las repeticiones (cada una envía de nuevo
   la orden a Ansible); si no, en saturación el contador se quedaría en 1. Lógica en `alerts.py`.
+- **Valores aleatorios (PR 4b)**, pedido por el usuario para acercarse a la realidad: son
+  aleatorios el tamaño de cada escalón (despliegues, builds, temporales), el intervalo entre
+  escalones, el ritmo de las rampas (logs, BD; cambia cada 15 min) y los GB que libera cada prune
+  (siempre limitado a lo recuperable). Distribución uniforme en `[x·(1 − v), x·(1 + v)]` con una
+  **única variabilidad global** (30 % por defecto). **Semilla editable + 🎲**; cada perturbación y
+  el prune tienen su propio flujo aleatorio derivado de la semilla, así que cambiar una
+  perturbación no altera los valores aleatorios de las demás. **Activado por defecto**, con casilla
+  para volver al comportamiento exacto. La semilla también fija el retardo de ejecución de Ansible.
 - **Flujo de trabajo**: una rama por entrega desde `tst`, publicada en `origin`; el usuario abre
   el PR, lo prueba y lo fusiona antes de la siguiente.
 
@@ -235,6 +248,14 @@ python -m pytest
 ```
 
 ## Registro de cambios
+
+### 2026-11-21 — PR 4b: valores aleatorios
+- `Disturbance.variability` y `DisturbanceProfile.to_disturbances(variability)`: tamaño e
+  intervalo de escalones y ritmo de rampas aleatorios. `Params.prune_variability`: GB del prune
+  aleatorios. Flujos aleatorios independientes por perturbación.
+- Dashboard: sección *Aleatoriedad* (casilla, variabilidad, semilla y 🎲). CLI `--variabilidad`.
+- Se elimina la semilla fija oculta del PR 2.
+- Pruebas de límites, reproducibilidad, independencia de flujos y del dashboard.
 
 ### 2026-11-21 — PR 4: contadores de alertas y notificaciones
 - `alerts.py`: estilos de evento, contadores, últimos eventos, notificaciones y marcadores.
