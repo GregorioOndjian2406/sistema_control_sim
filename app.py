@@ -4,15 +4,27 @@ Ejecutar con:  streamlit run app.py
 """
 from __future__ import annotations
 
+import time
+
 import streamlit as st
 
-from charts import usage_figure
-from sim import AdminPolicy, DisturbanceProfile, Params, SimConfig, simulate
+from charts import decimate, usage_figure
+from sim import AdminPolicy, DisturbanceProfile, Params, SimConfig, State, simulate
 
 st.set_page_config(page_title="Control de disco Docker", page_icon="💽", layout="wide")
 
 SEED = 1  # semilla fija de los retardos aleatorios de Ansible
+FRAME_S = 0.4  # intervalo de refresco de la animación (s reales)
+SPEEDS = {"1 min/s": 60, "10 min/s": 600, "1 h/s": 3600, "6 h/s": 6 * 3600, "1 día/s": 86400}
+STATE_LABELS = {State.NO_DATA: "SIN DATOS", State.NORMAL: "NORMAL", State.PENDING: "PENDIENTE",
+                State.FIRING: "DISPARADA"}
 P, D = Params(), DisturbanceProfile()
+
+
+def fmt_clock(t_s: float) -> str:
+    t = int(t_s)
+    d, h, m = t // 86400, (t % 86400) // 3600, (t % 3600) // 60
+    return f"día {d} · {h:02d}:{m:02d}" if d else f"{h:02d}:{m:02d}"
 
 # ----------------------------------------------------------------- barra lateral
 st.sidebar.title("💽 Parámetros")
@@ -76,20 +88,75 @@ except ValueError as exc:
 profile = DisturbanceProfile(deploy_gb, deploy_every, logs, build_gb, build_every, volume, temp_gb, temp_every)
 cfg = SimConfig(params, profile.to_disturbances(), admin_policy=AdminPolicy(enabled=False), seed=SEED)
 
-if run_clicked or "result" not in st.session_state:
+ss = st.session_state
+if run_clicked or "result" not in ss:
     with st.spinner("Simulando…"):
-        st.session_state["result"] = simulate(cfg)
-    st.session_state["cfg_run"] = cfg
+        res = simulate(cfg)
+    ss["result"], ss["cfg_run"], ss["ts_plot"] = res, cfg, decimate(res.timeseries)
+    ss["cursor_min"], ss["playing"] = 0, False
 
-# ----------------------------------------------------------------- resultados
+cfg_run: SimConfig = ss["cfg_run"]
+end_min = cfg_run.params.duration_s // 60
+
+
+# ----------------------------------------------------------------- controles de reproducción
+def toggle_play() -> None:
+    if not ss["playing"] and ss["cursor_min"] >= end_min:
+        ss["cursor_min"] = 0  # al terminar, ▶ vuelve a empezar
+    ss["playing"] = not ss["playing"]
+    ss["last_tick"] = time.monotonic()
+    ss["cursor_exact_s"] = ss["cursor_min"] * 60.0
+
+
+def restart() -> None:
+    ss["cursor_min"], ss["playing"] = 0, False
+
+
 st.title("Control de espacio en disco de una VM Docker")
 st.caption("node-exporter → Prometheus → Grafana (on-off con periodo pending) → Request Ansible → "
            "`docker system prune -f`")
 
-if st.session_state["cfg_run"] != cfg:
-    st.info("Has cambiado parámetros. Pulsa **▶ Simular** para actualizar la gráfica.")
+if ss["cfg_run"] != cfg:
+    st.info("Has cambiado parámetros. Pulsa **▶ Simular** para actualizar la simulación.")
 
-cfg_run: SimConfig = st.session_state["cfg_run"]
-st.plotly_chart(usage_figure(st.session_state["result"], cfg_run.params), width="stretch")
+c_play, c_restart, c_speed, _ = st.columns([1, 1, 2, 4], vertical_alignment="bottom")
+c_play.button("⏸ Pausa" if ss["playing"] else "▶ Reproducir", on_click=toggle_play, width="stretch")
+c_restart.button("⏮ Reiniciar", on_click=restart, width="stretch")
+speed_label = c_speed.selectbox("Velocidad (tiempo simulado por segundo)", list(SPEEDS), index=2, key="speed")
+
+
+# ----------------------------------------------------------------- reproducción
+@st.fragment(run_every=FRAME_S if ss["playing"] else None)
+def player() -> None:
+    if ss["playing"]:
+        now = time.monotonic()
+        # Si el usuario ha movido el slider durante la reproducción, se continúa desde ahí.
+        if int(ss["cursor_exact_s"] // 60) != ss["cursor_min"]:
+            ss["cursor_exact_s"] = ss["cursor_min"] * 60.0
+        ss["cursor_exact_s"] += SPEEDS[speed_label] * (now - ss["last_tick"])
+        ss["last_tick"] = now
+        if ss["cursor_exact_s"] >= end_min * 60:
+            ss["cursor_min"], ss["playing"] = end_min, False
+            st.rerun()  # rerun completo para detener el temporizador del fragmento
+        ss["cursor_min"] = int(ss["cursor_exact_s"] // 60)
+
+    st.slider("Instante (min)", 0, end_min, key="cursor_min", format="%d min")
+    cursor_s = ss["cursor_min"] * 60
+    res = ss["result"]
+    row = res.timeseries.iloc[min(len(res.timeseries) - 1, cursor_s // cfg_run.params.dt_s)]
+
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("Tiempo simulado", fmt_clock(cursor_s))
+    m2.metric("Uso del disco", f"{row['usage_pct']:.1f} %")
+    m3.metric("GB usados", f"{row['rec_gb'] + row['nonrec_gb']:.1f} GB",
+              help="Recuperable / no recuperable")
+    m3.caption(f"recuperable {row['rec_gb']:.1f} · no recuperable {row['nonrec_gb']:.1f}")
+    m4.metric("Controlador (Grafana)", STATE_LABELS[State(int(row['state']))])
+    m4.caption(f"u = {int(row['u'])}" + (" · Ansible ejecutándose" if row["ansible_running"] else ""))
+
+    st.plotly_chart(usage_figure(ss["ts_plot"], cfg_run.params, cursor_s), width="stretch", key="usage_chart")
+
+
+player()
 st.caption("Zona gris: datos no recuperables (el prune no puede borrarlos). Zona azul clara: datos "
            "recuperables. Si el suelo gris sube con el tiempo, Ansible se acerca a la saturación.")

@@ -5,7 +5,6 @@ import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 
-from sim.engine import SimResult
 from sim.params import Params
 
 C_USAGE = "#2a78d6"
@@ -22,7 +21,7 @@ def time_axis(duration_s: float) -> tuple[float, str]:
     return (86400.0, "días") if duration_s > 72 * 3600 else (3600.0, "h")
 
 
-def _decimate(ts: pd.DataFrame, max_points: int = 6000) -> pd.DataFrame:
+def decimate(ts: pd.DataFrame, max_points: int = 2000) -> pd.DataFrame:
     """Reduce puntos para dibujar, conservando los extremos locales (picos y bajadas del prune)."""
     n = len(ts)
     stride = max(1, n // max_points)
@@ -38,9 +37,15 @@ def _decimate(ts: pd.DataFrame, max_points: int = 6000) -> pd.DataFrame:
     return ts.iloc[sorted(set(idx))]
 
 
-def usage_figure(res: SimResult, p: Params) -> go.Figure:
+def usage_figure(ts: pd.DataFrame, p: Params, cursor_s: float | None = None) -> go.Figure:
+    """Gráfica de uso. `ts` son las series (ya reducidas con `decimate`).
+
+    Con `cursor_s` la línea se dibuja solo hasta ese instante (reproducción animada) y se marca
+    con un cursor vertical; el eje X siempre abarca toda la simulación.
+    """
     div, unit = time_axis(p.duration_s)
-    ts = _decimate(res.timeseries)
+    if cursor_s is not None:
+        ts = ts[ts["t_s"] <= cursor_s]
     x = ts["t_s"] / div
 
     fig = go.Figure()
@@ -61,10 +66,13 @@ def usage_figure(res: SimResult, p: Params) -> go.Figure:
         fig.add_hline(y=y, line=dict(color=color, width=1, dash="dot"), annotation_text=label,
                       annotation_position="top left", annotation_font=dict(size=10, color=color))
 
+    if cursor_s is not None:
+        fig.add_vline(x=cursor_s / div, line=dict(color=C_FULL, width=1))
+
     fig.update_yaxes(title_text="Uso del disco (%)", range=[0, 105], gridcolor=C_GRID)
-    fig.update_xaxes(title_text=f"Tiempo ({unit})", gridcolor=C_GRID)
+    fig.update_xaxes(title_text=f"Tiempo ({unit})", gridcolor=C_GRID, range=[0, p.duration_s / div])
     fig.update_layout(
-        height=520, hovermode="x unified", margin=dict(l=60, r=20, t=40, b=50),
+        height=520, uirevision="usage", hovermode="x unified", margin=dict(l=60, r=20, t=40, b=50),
         legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0),
     )
     return fig

@@ -56,7 +56,16 @@ python -m sim --volumen 0.05 --horas 24 --eventos 60   # BD creciendo: saturaci�
      Cantidad 0 o periodo 0 desactiva el tipo.
    - *Estado inicial*: uso inicial (%) y parte recuperable (%).
    - *Duración simulada* (h) y botón **▶ Simular**.
-2. **Gráfica**: uso del disco (%) frente al tiempo (horas, o días si dura más de 3 días). La zona
+2. **Reproducción**: tras pulsar *Simular* la simulación queda en pausa en t = 0.
+   - **▶ Reproducir / ⏸ Pausa**, **⏮ Reiniciar** y **velocidad** en tiempo simulado por segundo
+     real (1 min/s, 10 min/s, 1 h/s, 6 h/s, 1 día/s; por defecto 1 h/s).
+   - **Slider de instante** (min): arrastrarlo salta a cualquier momento, en pausa o reproduciendo.
+     Al llegar al final se detiene; *Reproducir* vuelve a empezar.
+   - **Lectura del instante actual**: tiempo simulado, uso del disco (%), GB usados (recuperable /
+     no recuperable) y estado del controlador (NORMAL / PENDIENTE / DISPARADA) con u y si Ansible
+     se está ejecutando.
+3. **Gráfica**: uso del disco (%) frente al tiempo (horas, o días si dura más de 3 días), dibujado
+   hasta el instante actual con un cursor vertical; el eje abarca toda la simulación. La zona
    gris es lo no recuperable y la azul clara lo recuperable; líneas en θi, 95 % y 100 %.
    Si se cambia un parámetro aparece un aviso hasta volver a pulsar *Simular*.
 
@@ -83,8 +92,8 @@ El nuevo `AGENTS.md` pide un dashboard **simple**. Se desarrolla en PRs pequeño
 cada uno probado por el usuario antes de continuar:
 
 1. Motor adaptado a la nueva especificación + pruebas ✔
-2. Dashboard simple: controles + gráfica estática ← **este PR**
-3. Reproducción animada
+2. Dashboard simple: controles + gráfica estática ✔
+3. Reproducción animada ← **este PR**
 4. Contador de alertas y notificaciones
 5. Indicador estacionario/transitorio + bandas en la gráfica
 6. Fallos internos (Prometheus / Ansible caídos) y administrador simulado
@@ -128,6 +137,12 @@ Decisiones tomadas con el usuario para el rediseño:
   reparto recuperable / no recuperable** y líneas en θi, 95 % y 100 %; el nuevo dashboard
   **sustituye a `app.py`** (el antiguo queda en el historial de git). Semilla aleatoria fija (1),
   no visible en la interfaz. Sliders para porcentajes y campos numéricos para GB y minutos.
+- **Reproducción (PR 3)**: ▶/⏸, ⏮, velocidad en *tiempo simulado por segundo* (1 h/s por
+  defecto) y slider para saltar; empieza en pausa tras *Simular*. Línea que crece hasta el instante
+  actual con el eje completo. Lectura en vivo de tiempo, uso, GB y estado del controlador.
+  Implementación: `st.fragment(run_every=0.4 s)` solo mientras se reproduce; el avance usa el
+  reloj real, así que la velocidad no depende de lo que tarde cada refresco. La gráfica se dibuja
+  con ≈ 2000 puntos (conservando picos y bajadas) para que la animación sea fluida.
 - **Flujo de trabajo**: una rama por entrega desde `tst`, publicada en `origin`; el usuario abre
   el PR, lo prueba y lo fusiona antes de la siguiente.
 
@@ -197,6 +212,11 @@ python -m pytest
 ```
 
 ## Registro de cambios
+
+### 2026-11-21 — PR 3: reproducción animada
+- Controles ▶/⏸, ⏮ y velocidad; slider de instante; lectura en vivo del instante actual.
+- `charts.usage_figure` dibuja hasta un cursor con el eje X fijo; `decimate` es pública.
+- Pruebas de reproducción, pausa, salto con el slider y fin de la simulación.
 
 ### 2026-11-21 — PR 2: dashboard simple
 - `app.py` reescrito: barra lateral agrupada con los controles de `AGENTS.md` (set point,

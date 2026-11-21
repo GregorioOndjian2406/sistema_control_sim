@@ -17,3 +17,39 @@ def test_dashboard_runs_and_reruns():
     assert not at.exception
     assert not at.info
     assert at.session_state["cfg_run"].params.capacity_gb == 200.0
+
+
+def test_playback_advances_and_pauses():
+    import time
+
+    at = AppTest.from_file(APP, default_timeout=60).run()
+    assert at.session_state["cursor_min"] == 0 and not at.session_state["playing"]
+    play = next(b for b in at.button if "Reproducir" in b.label)
+    play.click().run()
+    assert at.session_state["playing"]
+    time.sleep(1.0)
+    at.run()  # cada ejecución del fragmento avanza el cursor según el tiempo real (1 h/s)
+    advanced = at.session_state["cursor_min"]
+    assert 50 <= advanced <= 120
+    pause = next(b for b in at.button if "Pausa" in b.label)
+    pause.click().run()
+    assert not at.session_state["playing"]
+    time.sleep(0.5)
+    at.run()
+    assert at.session_state["cursor_min"] == advanced
+
+
+def test_scrub_slider_and_end_of_run():
+    at = AppTest.from_file(APP, default_timeout=60).run()
+    end = at.session_state["result"].timeseries["t_s"].iloc[-1] // 60
+    at.slider(key="cursor_min").set_value(int(end) - 1).run()
+    assert at.session_state["cursor_min"] == end - 1
+    assert not at.exception
+    # Reproducir a 1 día/s desde casi el final: se detiene al llegar al final
+    at.selectbox(key="speed").set_value("1 día/s").run()
+    next(b for b in at.button if "Reproducir" in b.label).click().run()
+    import time
+    time.sleep(0.3)
+    at.run()
+    assert at.session_state["cursor_min"] == end
+    assert not at.session_state["playing"]
