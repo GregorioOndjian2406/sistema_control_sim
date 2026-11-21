@@ -6,15 +6,18 @@ from __future__ import annotations
 
 import time
 
+import pandas as pd
 import streamlit as st
 
 from charts import decimate, usage_figure
+from playback import advance, in_window, slow_windows
 from sim import AdminPolicy, DisturbanceProfile, Params, SimConfig, State, simulate
 
 st.set_page_config(page_title="Control de disco Docker", page_icon="💽", layout="wide")
 
 SEED = 1  # semilla fija de los retardos aleatorios de Ansible
-FRAME_S = 0.4  # intervalo de refresco de la animación (s reales)
+FRAME_S = 0.2  # intervalo de refresco de la animación (s reales)
+PLOT_POINTS = 1000  # puntos de la gráfica (se conservan picos y bajadas)
 SPEEDS = {"1 min/s": 60, "10 min/s": 600, "1 h/s": 3600, "6 h/s": 6 * 3600, "1 día/s": 86400}
 STATE_LABELS = {State.NO_DATA: "SIN DATOS", State.NORMAL: "NORMAL", State.PENDING: "PENDIENTE",
                 State.FIRING: "DISPARADA"}
@@ -24,7 +27,8 @@ P, D = Params(), DisturbanceProfile()
 def fmt_clock(t_s: float) -> str:
     t = int(t_s)
     d, h, m = t // 86400, (t % 86400) // 3600, (t % 3600) // 60
-    return f"día {d} · {h:02d}:{m:02d}" if d else f"{h:02d}:{m:02d}"
+    s = t % 60
+    return f"día {d} · {h:02d}:{m:02d}:{s:02d}" if d else f"{h:02d}:{m:02d}:{s:02d}"
 
 # ----------------------------------------------------------------- barra lateral
 st.sidebar.title("💽 Parámetros")
@@ -92,8 +96,9 @@ ss = st.session_state
 if run_clicked or "result" not in ss:
     with st.spinner("Simulando…"):
         res = simulate(cfg)
-    ss["result"], ss["cfg_run"], ss["ts_plot"] = res, cfg, decimate(res.timeseries)
-    ss["cursor_min"], ss["playing"] = 0, False
+    ss["result"], ss["cfg_run"], ss["ts_plot"] = res, cfg, decimate(res.timeseries, PLOT_POINTS)
+    ss["slow_windows"] = slow_windows(res.timeseries)
+    ss["cursor_min"], ss["playing"], ss["cursor_exact_s"] = 0, False, 0.0
 
 cfg_run: SimConfig = ss["cfg_run"]
 end_min = cfg_run.params.duration_s // 60
@@ -109,7 +114,7 @@ def toggle_play() -> None:
 
 
 def restart() -> None:
-    ss["cursor_min"], ss["playing"] = 0, False
+    ss["cursor_min"], ss["playing"], ss["cursor_exact_s"] = 0, False, 0.0
 
 
 st.title("Control de espacio en disco de una VM Docker")
@@ -119,10 +124,13 @@ st.caption("node-exporter → Prometheus → Grafana (on-off con periodo pending
 if ss["cfg_run"] != cfg:
     st.info("Has cambiado parámetros. Pulsa **▶ Simular** para actualizar la simulación.")
 
-c_play, c_restart, c_speed, _ = st.columns([1, 1, 2, 4], vertical_alignment="bottom")
+c_play, c_restart, c_speed, c_slow = st.columns([1, 1, 2, 4], vertical_alignment="bottom")
 c_play.button("⏸ Pausa" if ss["playing"] else "▶ Reproducir", on_click=toggle_play, width="stretch")
 c_restart.button("⏮ Reiniciar", on_click=restart, width="stretch")
 speed_label = c_speed.selectbox("Velocidad (tiempo simulado por segundo)", list(SPEEDS), index=2, key="speed")
+slow_on = c_slow.checkbox("Cámara lenta en cada prune (1 min/s)", value=True, key="slow_on",
+                          help="Al actuar el controlador (u = 1) la reproducción baja a 1 min/s hasta que "
+                               "termina el prune, y luego vuelve a la velocidad elegida.")
 
 
 # ----------------------------------------------------------------- reproducción
@@ -133,7 +141,8 @@ def player() -> None:
         # Si el usuario ha movido el slider durante la reproducción, se continúa desde ahí.
         if int(ss["cursor_exact_s"] // 60) != ss["cursor_min"]:
             ss["cursor_exact_s"] = ss["cursor_min"] * 60.0
-        ss["cursor_exact_s"] += SPEEDS[speed_label] * (now - ss["last_tick"])
+        ss["cursor_exact_s"], _ = advance(ss["cursor_exact_s"], now - ss["last_tick"], SPEEDS[speed_label],
+                                          ss["slow_windows"], slow_on)
         ss["last_tick"] = now
         if ss["cursor_exact_s"] >= end_min * 60:
             ss["cursor_min"], ss["playing"] = end_min, False
@@ -141,9 +150,14 @@ def player() -> None:
         ss["cursor_min"] = int(ss["cursor_exact_s"] // 60)
 
     st.slider("Instante (min)", 0, end_min, key="cursor_min", format="%d min")
-    cursor_s = ss["cursor_min"] * 60
+    # Mientras se reproduce se usa el cursor exacto (en segundos) para que la cámara lenta se vea fluida.
+    cursor_s = ss["cursor_exact_s"] if ss["playing"] else ss["cursor_min"] * 60.0
     res = ss["result"]
-    row = res.timeseries.iloc[min(len(res.timeseries) - 1, cursor_s // cfg_run.params.dt_s)]
+    full = res.timeseries
+    i = min(len(full) - 1, int(cursor_s // cfg_run.params.dt_s))
+    row = full.iloc[i]
+    if ss["playing"] and slow_on and in_window(cursor_s, ss["slow_windows"]):
+        st.markdown(":orange-badge[🐢 Cámara lenta · 1 min/s]")
 
     m1, m2, m3, m4 = st.columns(4)
     m1.metric("Tiempo simulado", fmt_clock(cursor_s))
@@ -154,7 +168,10 @@ def player() -> None:
     m4.metric("Controlador (Grafana)", STATE_LABELS[State(int(row['state']))])
     m4.caption(f"u = {int(row['u'])}" + (" · Ansible ejecutándose" if row["ansible_running"] else ""))
 
-    st.plotly_chart(usage_figure(ss["ts_plot"], cfg_run.params, cursor_s), width="stretch", key="usage_chart")
+    # Puntos reducidos hasta el cursor + el punto exacto del instante actual
+    tsp = ss["ts_plot"]
+    drawn = pd.concat([tsp[tsp["t_s"] < cursor_s], full.iloc[[i]]])
+    st.plotly_chart(usage_figure(drawn, cfg_run.params, cursor_s), width="stretch", key="usage_chart")
 
 
 player()

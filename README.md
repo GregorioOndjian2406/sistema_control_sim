@@ -59,6 +59,10 @@ python -m sim --volumen 0.05 --horas 24 --eventos 60   # BD creciendo: saturaci�
 2. **Reproducción**: tras pulsar *Simular* la simulación queda en pausa en t = 0.
    - **▶ Reproducir / ⏸ Pausa**, **⏮ Reiniciar** y **velocidad** en tiempo simulado por segundo
      real (1 min/s, 10 min/s, 1 h/s, 6 h/s, 1 día/s; por defecto 1 h/s).
+   - **Cámara lenta en cada prune** (activada por defecto): cuando el controlador actúa (u = 1)
+     la reproducción baja a 1 min/s desde 1 min antes hasta 2 min después del prune (máximo 10 min
+     simulados por episodio) y aparece la etiqueta *🐢 Cámara lenta*. A velocidades altas el cursor
+     se detiene al inicio del episodio para no saltárselo.
    - **Slider de instante** (min): arrastrarlo salta a cualquier momento, en pausa o reproduciendo.
      Al llegar al final se detiene; *Reproducir* vuelve a empezar.
    - **Lectura del instante actual**: tiempo simulado, uso del disco (%), GB usados (recuperable /
@@ -140,9 +144,11 @@ Decisiones tomadas con el usuario para el rediseño:
 - **Reproducción (PR 3)**: ▶/⏸, ⏮, velocidad en *tiempo simulado por segundo* (1 h/s por
   defecto) y slider para saltar; empieza en pausa tras *Simular*. Línea que crece hasta el instante
   actual con el eje completo. Lectura en vivo de tiempo, uso, GB y estado del controlador.
-  Implementación: `st.fragment(run_every=0.4 s)` solo mientras se reproduce; el avance usa el
+  Implementación: `st.fragment(run_every=0.2 s)` solo mientras se reproduce; el avance usa el
   reloj real, así que la velocidad no depende de lo que tarde cada refresco. La gráfica se dibuja
-  con ≈ 2000 puntos (conservando picos y bajadas) para que la animación sea fluida.
+  con ≈ 1000 puntos (conservando picos y bajadas) más el punto exacto del instante actual.
+- **Cámara lenta automática** (tras probar el PR 3: u = 1 dura 1-3 min simulados y a 1 h/s era
+  invisible): 1 min/s durante cada episodio de actuación, desactivable. Lógica en `playback.py`.
 - **Flujo de trabajo**: una rama por entrega desde `tst`, publicada en `origin`; el usuario abre
   el PR, lo prueba y lo fusiona antes de la siguiente.
 
@@ -193,6 +199,7 @@ Detalles del modelo (`sim/engine.py`):
 ```
 app.py              Dashboard Streamlit
 charts.py           Gráfica Plotly de uso del disco
+playback.py         Lógica de la reproducción animada (cámara lenta)
 sim/
   params.py         Parámetros del sistema (dataclass Params)
   models.py         Perturbaciones, fallos y acciones del administrador
@@ -217,6 +224,8 @@ python -m pytest
 - Controles ▶/⏸, ⏮ y velocidad; slider de instante; lectura en vivo del instante actual.
 - `charts.usage_figure` dibuja hasta un cursor con el eje X fijo; `decimate` es pública.
 - Pruebas de reproducción, pausa, salto con el slider y fin de la simulación.
+- Tras la prueba del usuario: cámara lenta automática en cada prune (`playback.py`), refresco
+  cada 0.2 s (antes 0.4 s), gráfica con ≈ 1000 puntos (antes 2000) y reloj con segundos.
 
 ### 2026-11-21 — PR 2: dashboard simple
 - `app.py` reescrito: barra lateral agrupada con los controles de `AGENTS.md` (set point,

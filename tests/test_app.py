@@ -53,3 +53,19 @@ def test_scrub_slider_and_end_of_run():
     at.run()
     assert at.session_state["cursor_min"] == end
     assert not at.session_state["playing"]
+
+
+def test_slow_motion_around_prune():
+    import time
+
+    at = AppTest.from_file(APP, default_timeout=60).run()
+    start_s, _ = at.session_state["slow_windows"][0]
+    at.slider(key="cursor_min").set_value(int(start_s // 60) - 2).run()
+    next(b for b in at.button if "Reproducir" in b.label).click().run()
+    time.sleep(0.5)
+    at.run()  # a 1 h/s el cursor llega al inicio de la ventana y se detiene ahí
+    time.sleep(1.0)
+    at.run()
+    t = at.session_state["cursor_exact_s"]
+    assert start_s <= t <= start_s + 2 * 60  # ~1 min/s, no 1 h/s
+    assert any("Cámara lenta" in m.value for m in at.markdown)
