@@ -1,50 +1,17 @@
-SIMULATION CONTEXT: DISK SPACE CONTROL FOR A DOCKER VIRTUAL MACHINE
-====================================================================
+# AGENTS.md
+This file provides guidance to Claude Code (claude.ai/code) or any other AI agent when working with code in this repository.
 
+# Proyect Overview
+This repo (sistema_control_sim) holds a simulation that is trying to show how is functioning the system control of a docker vm and it storge. The idea is that there is a control that monitor throgh differents tools.
 
-1. SYSTEM OVERVIEW
-------------------
+## Tools
+This system work with differents blocks.
 
-Closed-loop control system with negative feedback that keeps the disk usage
-of a Docker VM below a set point of 80%. The disk fills up with normal use
-(new images, stopped containers, build cache, logs). If it reaches 100%, the
-service goes down.
+### Measuring element:
+-node_exporter(inside docker machine)
+-Prometheus (in another monitoring vm)
 
-Two loops:
-
-- Automatic loop: the disk usage is measured, compared to the threshold
-  and, if exceeded, Ansible runs a cleanup ("docker system prune -f").
-- Manual loop: the controller notifies an administrator, who can act on
-  the controller.
-
-
-2. BLOCK DIAGRAM (signal path)
-------------------------------
-
-    theta-i = 80%
-         |
-         v
-    [Comparator] --e--> [Controller: Grafana + Request Ansible] --u--> [Process: Ansible]
-         ^                        ^        |                                 |
-         |                        |        v                                 v (space freed)
-         |                    [Admin - manual loop]          Disturbance --> [Summing point] --> disk usage (output)
-         |                                                                                           |
-         +------------- [Measuring element: Prometheus (mon) <- node-exporter (Docker VM)] <---------+
-
-
-3. BLOCKS
----------
-
-3.1 Set point (theta-i)
-    Maximum allowed disk usage: 80%. Constant; only the administrator can
-    change it.
-
-3.2 Comparator
-    Computes the error between the measured usage and the set point:
-        e(kT) = f(kT) - theta-i
-    e > 0 means the disk is above the threshold.
-
-3.3 Controller
+### Controller
     Made of two parts:
     - Grafana: evaluates the alert rule every 15 s. Applies an on-off law
       with a 2 min confirmation timer: it only fires if e > 0 continuously
@@ -54,14 +21,14 @@ Two loops:
     The controller also notifies the administrator when the cleanup did not
     bring the usage back below the threshold, or when usage reaches 95%.
 
-3.4 Admin (manual loop)
+### Admin (manual loop)
     Bidirectional link with the controller.
     - Controller -> Admin: notification.
     - Admin -> Controller: change the threshold, silence the alert, or order
       a manual cleanup.
     Responds after a long delay (15-60 min).
 
-3.5 Process: Ansible
+### Process: Ansible
     Receives u = 1 and runs "docker system prune -f" on the Docker VM.
     Execution delay of 10 s to 2 min.
     Its output is the amount of space freed. It can only free RECLAIMABLE
@@ -72,7 +39,7 @@ Two loops:
     After running, it reports the new usage to the controller so it can
     decide whether to escalate to the admin.
 
-3.6 Disturbance summing point
+### Disturbance summing point
     Combines the external disturbance (data written, positive) with the
     space freed by Ansible (negative). Its output is the disk usage, the
     system output:
@@ -81,78 +48,22 @@ Two loops:
     V is clamped to [0, 100 GB]. V must be tracked split into
     V-rec (reclaimable) and V-nonrec (non-reclaimable).
 
-3.7 Measuring element
-    - node-exporter (inside the Docker VM): reads the real disk usage.
-    - Prometheus (monitoring VM): samples node-exporter every 15 s and
-      feeds the comparator. Between samples, the controller does not see
-      changes.
+### Set point (theta-i)
+    Maximum allowed disk usage: 80%. Constant; only the administrator can
+    change it.
 
+### Comparator
+    Computes the error between the measured usage and the set point:
+        e(kT) = f(kT) - theta-i
+    e > 0 means the disk is above the threshold.
 
-4. SIGNALS
-----------
+## Simulation Functioning
+The porpose of the simulation is to show how the differents parameters variete through the time. The visualitation has to be simple.
 
-theta-i      set point, 80%
-f(kT)        measured usage at sample k (T = 15 s)
-e(kT)        error = f(kT) - theta-i
-u(kT)        control signal, 1 = run prune, 0 = idle
-d(t)         external disturbance (GB written)
-usage-pct(t) system output (disk usage %)
+We have to be able to set the set point, the storage of Docker VM, the amount of disturbance that turn into in more GB that enter to the VM, the amount of GB that the docker prune eliminate and the time that the system ignore the alert (in minutes) util make another alert. Olso we have to be able to see by some kind of notification or counter of the alerts.
+In some point of the dashboard it has to be seeable what state we have (steady/transient)
 
-
-5. CONTROL LOGIC
-----------------
-
-5.1 Controller (on-off with timer)
-
-    every 15 s:
-        if e > 0:
-            if state == NORMAL:  state = PENDING; t-start = t
-            if state == PENDING and t - t-start >= 2 min:
-                state = FIRING; u = 1
-        else:
-            state = NORMAL; u = 0
-
-5.2 Process and escalation
-
-    on u = 1 (after 30 s request delay + execution delay):
-        V-rec = V-rec * (1 - efficiency)
-        if usage-pct > theta-i: controller notifies admin
-
-5.3 Anti-chattering
-
-    Do not run the prune again before the repeat interval (4 h).
-    On the second consecutive failed prune, escalate to the admin.
-
-
-6. OPERATING ZONES
-------------------
-
-< 70%                 Normal: no action
-70% to 80%            Observation: no automatic action
-> 80% for 2 min       Automatic actuation: prune + verification
-> 80% after prune     Escalation to admin
->= 95%                Critical: immediate notification to admin
-100%                  Service outage
-
-
-7. PARAMETERS (all editable)
-----------------------------
-
-Disk capacity ................ 100 GB
-Threshold theta-i ............ 80%
-Observation threshold ........ 70%
-Critical threshold ........... 95%
-Sampling / evaluation period . 15 s
-Confirmation (pending) ....... 2 min
-Request Ansible delay ........ 30 s
-Ansible execution delay ...... 10 s to 2 min
-Repeat interval .............. 4 h
-Admin delay .................. 15 to 60 min
-Initial usage ................ 60%
-
-
-8. DISTURBANCES
----------------
+## Disturbances
 
 External (enter at the summing point):
 - Deployments: steps (e.g. +2 GB per image); the previous image becomes
@@ -167,43 +78,68 @@ Internal (failures of the loop blocks):
   alert notifies the admin.
 - Ansible down: the controller fires but no space is freed.
 
+# States
+Transient state
 
-9. EXPECTED BEHAVIOR
---------------------
+Definition: starts when usage crosses 80 % and ends when the corrective action brings usage back into the nominal range.
 
-- Dead time of about 3-4 min between crossing 80% and the disk dropping.
-- Drop after the prune is almost a step, with no overshoot.
-- Steady state: bounded sawtooth between the post-prune level and 80%.
-- With a 20 GB margin, the system tolerates up to about 5 GB/min of growth
-  without reaching 100%.
-- If non-reclaimable data exceeds 80%, Ansible saturates and only the
-  manual loop can stabilize the system.
+Components (all in series)
+Transient element	Loop block	Duration
+Metric sampling	Measuring element (Prometheus)	up to 15 s
+Rule evaluation	Comparator (Grafana)	up to 30 s
+Pending period	Controller (Grafana)	30 min
+Webhook delivery	Controller output	< 1 s
+SSH connection + playbook start	Actuator (Ansible)	5–30 s
+docker system prune -f execution	Actuator acting on the plant	seconds to a few minutes
 
+Total transient duration: ~31–35 min.
 
-10. SCENARIOS
--------------
+Phases
+Dead time (~31 min): from threshold crossing until the actuator starts deleting. The system measures but does not correct, so usage keeps growing at the disturbance rate.
+Correction (seconds to minutes): the prune frees space at once; usage drops almost as a downward step to a level below the threshold.
+Overshoot
 
-1. Normal operation: periodic deployments and moderate logs (sawtooth).
-2. Momentary spike above 80% for less than 2 min: no actuation.
-3. Burst of deployments: measure maximum usage during the dead time.
-4. Ansible saturation: growing database, escalation, no chattering.
-5. Very fast growth (> 5 GB/min): reaches 95% / 100%.
-6. Measuring element down: open loop and "No data" alert.
-7. Ansible down: controller fires with no effect.
+Because usage keeps growing during the dead time, peak usage exceeds the setpoint:
 
+peak_usage = 80 % + (growth_rate × dead_time)
+Growth rate	Overshoot over 31 min	Peak usage
+0.1 GB/min (normal use)	≈ 3 pp	≈ 83 %
+0.3 GB/min (frequent deployments)	≈ 9 pp	≈ 89 %
+0.5 GB/min (massive deployment)	≈ 15 pp	≈ 95 % → failure
 
-11. OUTPUTS
------------
+With a 30 min pending period, the system only guarantees no failure if the growth rate stays below ~0.5 GB/min.
 
-- Real vs. measured usage over time, with lines at 70 / 80 / 95%.
-- Markers for alert fired, Ansible executed and escalation to admin.
-- Control signal u(t).
-- Event log with timestamps.
-- Metrics: maximum usage, time above 80%, number of prunes, number of
-  escalations, measured dead time, number of outages.
+Damping
 
+The correction phase shows no oscillation and no downward overshoot: the prune deletes what it can and stops. Classify the response as overdamped.
 
-Built 
+Steady state
+
+After each correction, usage ramps up again under normal use until it reaches the threshold, and the cycle repeats. The resulting waveform is a sawtooth, typical of two-position control:
+
+Slow rise (hours to days): accumulation from deployments, logs, and builds.
+Sharp drop (seconds to minutes): prune execution.
+
+The steady state is not a fixed value. It is a sustained, bounded oscillation (limit cycle) between the post-prune level and the transient peak.
+
+Example: with 2 GB/day growth and a 62 % post-prune level, usage takes ~9 days to return to 80 %. Sawtooth period ≈ 9 days; amplitude ≈ 21 pp (62 % to 83 %).
+
+Floor drift: over successive cycles the post-prune level tends to rise, because data the prune cannot remove (volumes, logs of running containers, images in use) accumulates. This slow upward drift of the sawtooth floor signals that the system is approaching actuator saturation.
+
+Response parameters
+Parameter	Value
+Dead time	≈ 31 min (dominated by the pending period)
+Total response time	≈ 31–35 min
+Overshoot	Depends on growth rate; ≈ 3 pp under normal use
+Damping	Overdamped: the correction does not oscillate
+Steady-state oscillation	Sustained, bounded sawtooth (limit cycle)
+Steady-state error	Non-zero by design: usage oscillates within the defined band
+Accuracy	Usage stays below 95 % as long as growth rate < ~0.5 GB/min
+Edge case: actuator saturation
+
+If most of the usage is data the prune cannot remove, the prune runs but usage barely drops, the error stays positive, and usage keeps ramping up. Since the plant is an integrator, a sustained input of non-removable data produces unbounded growth with no correction (until the disk fills). The automatic loop loses control and only the manual loop (administrator) can restore the steady state.
+
+# Developing
 
 You have to use streamlit, you always have to ask for desings decitions.
 
