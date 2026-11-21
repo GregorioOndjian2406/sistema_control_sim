@@ -69,3 +69,21 @@ def test_slow_motion_around_prune():
     t = at.session_state["cursor_exact_s"]
     assert start_s <= t <= start_s + 2 * 60  # ~1 min/s, no 1 h/s
     assert any("Cámara lenta" in m.value for m in at.markdown)
+
+
+def test_counters_and_toasts_during_playback():
+    import time
+
+    at = AppTest.from_file(APP, default_timeout=60).run()
+    labels = [m.label for m in at.metric]
+    assert {"Alertas disparadas", "Prunes ejecutados", "Notificaciones al admin", "Alertas ignoradas"} <= set(labels)
+    assert next(m for m in at.metric if m.label == "Prunes ejecutados").value.startswith("0 / ")
+    # Reproducir a 1 día/s sin cámara lenta: se pasa por varios prunes y aparecen notificaciones
+    at.checkbox(key="slow_on").uncheck().run()
+    at.selectbox(key="speed").set_value("1 día/s").run()
+    next(b for b in at.button if "Reproducir" in b.label).click().run()
+    time.sleep(0.5)
+    at.run()
+    assert len(at.toast) >= 1
+    assert not next(m for m in at.metric if m.label == "Prunes ejecutados").value.startswith("0 / ")
+    assert any("Prune ejecutado" in m.value for m in at.markdown)

@@ -68,9 +68,20 @@ python -m sim --volumen 0.05 --horas 24 --eventos 60   # BD creciendo: saturaci�
    - **Lectura del instante actual**: tiempo simulado, uso del disco (%), GB usados (recuperable /
      no recuperable) y estado del controlador (NORMAL / PENDIENTE / DISPARADA) con u y si Ansible
      se está ejecutando.
-3. **Gráfica**: uso del disco (%) frente al tiempo (horas, o días si dura más de 3 días), dibujado
+3. **Contadores de alertas** (en vivo, `hasta el instante / total`): alertas disparadas (incluye
+   las repetidas al acabar el tiempo que se ignora la alerta), prunes ejecutados, notificaciones
+   al admin y **alertas ignoradas** (disparadas dentro del tiempo que se ignora la alerta, sin
+   prune).
+4. **Notificaciones**: durante la reproducción, al pasar por un evento aparece una notificación
+   emergente (🚨 alerta disparada, 🔁 repetida, 🔕 ignorada, 🧹 prune ejecutado, 📨 notificación
+   al admin, 🔥 uso crítico, 💥 disco lleno); máximo 3 por refresco, el resto se resume. Al mover
+   el slider en pausa no se notifica lo saltado. Debajo de la gráfica, lista de los **últimos 8
+   eventos** hasta el instante actual.
+5. **Gráfica**: uso del disco (%) frente al tiempo (horas, o días si dura más de 3 días), dibujado
    hasta el instante actual con un cursor vertical; el eje abarca toda la simulación. La zona
    gris es lo no recuperable y la azul clara lo recuperable; líneas en θi, 95 % y 100 %.
+   **Marcadores** de eventos sobre la línea de uso (▲ alerta, △ repetida, ▽ ignorada, ● prune,
+   ◆ admin, ★ caída); al pasar el ratón se ve el mensaje.
    Si se cambia un parámetro aparece un aviso hasta volver a pulsar *Simular*.
 
 ## Escenarios
@@ -97,8 +108,8 @@ cada uno probado por el usuario antes de continuar:
 
 1. Motor adaptado a la nueva especificación + pruebas ✔
 2. Dashboard simple: controles + gráfica estática ✔
-3. Reproducción animada ← **este PR**
-4. Contador de alertas y notificaciones
+3. Reproducción animada ✔
+4. Contador de alertas y notificaciones ← **este PR**
 5. Indicador estacionario/transitorio + bandas en la gráfica
 6. Fallos internos (Prometheus / Ansible caídos) y administrador simulado
 7. Eliminación del código antiguo y README final
@@ -149,6 +160,10 @@ Decisiones tomadas con el usuario para el rediseño:
   con ≈ 1000 puntos (conservando picos y bajadas) más el punto exacto del instante actual.
 - **Cámara lenta automática** (tras probar el PR 3: u = 1 dura 1-3 min simulados y a 1 h/s era
   invisible): 1 min/s durante cada episodio de actuación, desactivable. Lógica en `playback.py`.
+- **Alertas (PR 4)**: 4 contadores (alertas, prunes, notificaciones al admin, alertas ignoradas)
+  en vivo con el total al lado; notificaciones emergentes + lista de últimos eventos; marcadores
+  en la gráfica. *Alertas disparadas* cuenta también las repeticiones (cada una envía de nuevo
+  la orden a Ansible); si no, en saturación el contador se quedaría en 1. Lógica en `alerts.py`.
 - **Flujo de trabajo**: una rama por entrega desde `tst`, publicada en `origin`; el usuario abre
   el PR, lo prueba y lo fusiona antes de la siguiente.
 
@@ -200,6 +215,7 @@ Detalles del modelo (`sim/engine.py`):
 app.py              Dashboard Streamlit
 charts.py           Gráfica Plotly de uso del disco
 playback.py         Lógica de la reproducción animada (cámara lenta)
+alerts.py           Contadores, notificaciones y marcadores de eventos
 sim/
   params.py         Parámetros del sistema (dataclass Params)
   models.py         Perturbaciones, fallos y acciones del administrador
@@ -219,6 +235,12 @@ python -m pytest
 ```
 
 ## Registro de cambios
+
+### 2026-11-21 — PR 4: contadores de alertas y notificaciones
+- `alerts.py`: estilos de evento, contadores, últimos eventos, notificaciones y marcadores.
+- Dashboard: fila de 4 contadores en vivo, notificaciones emergentes (`st.toast`), lista de
+  últimos eventos y marcadores de eventos en la gráfica.
+- Pruebas de contadores, notificaciones, marcadores y del dashboard reproduciendo.
 
 ### 2026-11-21 — PR 3: reproducción animada
 - Controles ▶/⏸, ⏮ y velocidad; slider de instante; lectura en vivo del instante actual.

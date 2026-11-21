@@ -9,6 +9,7 @@ import time
 import pandas as pd
 import streamlit as st
 
+import alerts
 from charts import decimate, usage_figure
 from playback import advance, in_window, slow_windows
 from sim import AdminPolicy, DisturbanceProfile, Params, SimConfig, State, simulate
@@ -16,6 +17,7 @@ from sim import AdminPolicy, DisturbanceProfile, Params, SimConfig, State, simul
 st.set_page_config(page_title="Control de disco Docker", page_icon="💽", layout="wide")
 
 SEED = 1  # semilla fija de los retardos aleatorios de Ansible
+MAX_TOASTS = 3  # notificaciones emergentes por fotograma (el resto se resume)
 FRAME_S = 0.2  # intervalo de refresco de la animación (s reales)
 PLOT_POINTS = 1000  # puntos de la gráfica (se conservan picos y bajadas)
 SPEEDS = {"1 min/s": 60, "10 min/s": 600, "1 h/s": 3600, "6 h/s": 6 * 3600, "1 día/s": 86400}
@@ -98,6 +100,8 @@ if run_clicked or "result" not in ss:
         res = simulate(cfg)
     ss["result"], ss["cfg_run"], ss["ts_plot"] = res, cfg, decimate(res.timeseries, PLOT_POINTS)
     ss["slow_windows"] = slow_windows(res.timeseries)
+    ss["markers"] = alerts.markers(res.events, res.timeseries, cfg.params.dt_s)
+    ss["toast_from"] = 0.0
     ss["cursor_min"], ss["playing"], ss["cursor_exact_s"] = 0, False, 0.0
 
 cfg_run: SimConfig = ss["cfg_run"]
@@ -134,6 +138,16 @@ slow_on = c_slow.checkbox("Cámara lenta en cada prune (1 min/s)", value=True, k
 
 
 # ----------------------------------------------------------------- reproducción
+def notify(t0: float, t1: float) -> None:
+    """Notificaciones emergentes de los eventos que la reproducción acaba de pasar."""
+    new = alerts.toasts_between(ss["result"].events, t0, t1)
+    for _, e in new.head(MAX_TOASTS).iterrows():
+        sty = alerts.EVENT_STYLES[e["tipo"]]
+        st.toast(f"**{sty.label}** · {fmt_clock(e['t_s'])}  \n{e['mensaje']}", icon=sty.icon)
+    if len(new) > MAX_TOASTS:
+        st.toast(f"… y {len(new) - MAX_TOASTS} eventos más", icon="➕")
+
+
 @st.fragment(run_every=FRAME_S if ss["playing"] else None)
 def player() -> None:
     if ss["playing"]:
@@ -144,7 +158,12 @@ def player() -> None:
         ss["cursor_exact_s"], _ = advance(ss["cursor_exact_s"], now - ss["last_tick"], SPEEDS[speed_label],
                                           ss["slow_windows"], slow_on)
         ss["last_tick"] = now
-        if ss["cursor_exact_s"] >= end_min * 60:
+        finished = ss["cursor_exact_s"] >= end_min * 60
+        if finished:
+            ss["cursor_exact_s"] = end_min * 60.0
+        notify(ss["toast_from"], ss["cursor_exact_s"])
+        ss["toast_from"] = ss["cursor_exact_s"]
+        if finished:
             ss["cursor_min"], ss["playing"] = end_min, False
             st.rerun()  # rerun completo para detener el temporizador del fragmento
         ss["cursor_min"] = int(ss["cursor_exact_s"] // 60)
@@ -152,6 +171,8 @@ def player() -> None:
     st.slider("Instante (min)", 0, end_min, key="cursor_min", format="%d min")
     # Mientras se reproduce se usa el cursor exacto (en segundos) para que la cámara lenta se vea fluida.
     cursor_s = ss["cursor_exact_s"] if ss["playing"] else ss["cursor_min"] * 60.0
+    if not ss["playing"]:
+        ss["toast_from"] = cursor_s  # al mover el slider en pausa no se notifica lo saltado
     res = ss["result"]
     full = res.timeseries
     i = min(len(full) - 1, int(cursor_s // cfg_run.params.dt_s))
@@ -168,10 +189,22 @@ def player() -> None:
     m4.metric("Controlador (Grafana)", STATE_LABELS[State(int(row['state']))])
     m4.caption(f"u = {int(row['u'])}" + (" · Ansible ejecutándose" if row["ansible_running"] else ""))
 
+    for col, (label, (n, total)) in zip(st.columns(4), alerts.counts(res.events, cursor_s).items()):
+        col.metric(label, f"{n} / {total}", help=alerts.COUNTER_HELP[label] + " (hasta el instante / total)")
+
     # Puntos reducidos hasta el cursor + el punto exacto del instante actual
     tsp = ss["ts_plot"]
     drawn = pd.concat([tsp[tsp["t_s"] < cursor_s], full.iloc[[i]]])
-    st.plotly_chart(usage_figure(drawn, cfg_run.params, cursor_s), width="stretch", key="usage_chart")
+    st.plotly_chart(usage_figure(drawn, cfg_run.params, cursor_s, ss["markers"]), width="stretch",
+                    key="usage_chart")
+
+    st.subheader("Últimos eventos")
+    rec = alerts.recent(res.events, cursor_s)
+    if rec.empty:
+        st.caption("Todavía no hay eventos.")
+    for _, e in rec.iterrows():
+        sty = alerts.EVENT_STYLES[e["tipo"]]
+        st.markdown(f"`{fmt_clock(e['t_s'])}` {sty.icon} **{sty.label}** — {e['mensaje']}")
 
 
 player()

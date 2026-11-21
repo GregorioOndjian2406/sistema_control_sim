@@ -5,6 +5,7 @@ import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 
+from alerts import EVENT_STYLES
 from sim.params import Params
 
 C_USAGE = "#2a78d6"
@@ -37,8 +38,11 @@ def decimate(ts: pd.DataFrame, max_points: int = 2000) -> pd.DataFrame:
     return ts.iloc[sorted(set(idx))]
 
 
-def usage_figure(ts: pd.DataFrame, p: Params, cursor_s: float | None = None) -> go.Figure:
+def usage_figure(ts: pd.DataFrame, p: Params, cursor_s: float | None = None,
+                 markers: pd.DataFrame | None = None) -> go.Figure:
     """Gráfica de uso. `ts` son las series (ya reducidas con `decimate`).
+
+    `markers` (de `alerts.markers`) añade un símbolo por evento hasta el cursor.
 
     Con `cursor_s` la línea se dibuja solo hasta ese instante (reproducción animada) y se marca
     con un cursor vertical; el eje X siempre abarca toda la simulación.
@@ -65,6 +69,17 @@ def usage_figure(ts: pd.DataFrame, p: Params, cursor_s: float | None = None) -> 
                             (100.0, C_FULL, "Disco lleno 100 %")):
         fig.add_hline(y=y, line=dict(color=color, width=1, dash="dot"), annotation_text=label,
                       annotation_position="top left", annotation_font=dict(size=10, color=color))
+
+    if markers is not None and not markers.empty:
+        if cursor_s is not None:
+            markers = markers[markers["t_s"] <= cursor_s]
+        for kind, sub in markers.groupby("tipo", sort=False):
+            st_ = EVENT_STYLES[kind]
+            fig.add_trace(go.Scatter(
+                x=sub["t_s"] / div, y=sub["y"], mode="markers", name=st_.label,
+                marker=dict(symbol=st_.marker, color=st_.color, size=11, line=dict(width=1.5, color=st_.color)),
+                text=sub["mensaje"], hovertemplate="%{text}<extra>" + st_.label + "</extra>",
+            ))
 
     if cursor_s is not None:
         fig.add_vline(x=cursor_s / div, line=dict(color=C_FULL, width=1))
