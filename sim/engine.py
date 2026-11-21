@@ -44,6 +44,7 @@ EV_ANSIBLE_FAIL = "Ansible sin efecto"
 EV_ESCALATION = "notificación al admin"
 EV_ADMIN = "acción del admin"
 EV_NODATA = "sin datos"
+EV_DATA_BACK = "datos recuperados"
 EV_CRITICAL = "crítico"
 EV_OUTAGE = "caída del servicio"
 EV_RECOVERED = "servicio recuperado"
@@ -273,6 +274,10 @@ class _Simulator:
             old = self.theta
             self.theta = float(np.clip(value, 0.0, 100.0))
             self.log(t, EV_ADMIN, f"[{origin}] Cambia θi de {old:.1f} % a {self.theta:.1f} %")
+        elif action == AdminActionType.RAISE_THRESHOLD:
+            old = self.theta
+            self.theta = float(np.clip(self.theta + value, 0.0, 100.0))
+            self.log(t, EV_ADMIN, f"[{origin}] Sube θi de {old:.1f} % a {self.theta:.1f} %")
         elif action == AdminActionType.SILENCE:
             self.silence_until = t + max(value, 0.0) * 60
             self.log(t, EV_ADMIN, f"[{origin}] Silencia la alerta durante {value:.0f} min")
@@ -334,6 +339,8 @@ class _Simulator:
 
         self.measured = self.usage_pct
         e = self.measured - self.theta
+        if self.state == State.NO_DATA:
+            self.log(t, EV_DATA_BACK, "Prometheus recuperado: el lazo vuelve a estar cerrado")
         if e > 0:
             if self.crossing_t is None:
                 self.crossing_t = t
@@ -351,8 +358,6 @@ class _Simulator:
         else:
             if self.state == State.FIRING:
                 self.log(t, EV_RESOLVED, f"Uso medido {self.measured:.1f} % ≤ θi: alerta resuelta")
-            elif self.state == State.NO_DATA:
-                self.log(t, EV_INFO, "Prometheus recuperado")
             self.state = State.NORMAL
             self.crossing_t = None
             self.consecutive_failures = 0

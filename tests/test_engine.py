@@ -211,3 +211,26 @@ def test_escalates_after_two_failed_prunes():
     esc = r.events[r.events["tipo"] == E.EV_ESCALATION]["t_s"]
     assert len(execs) >= 2
     assert esc.min() == execs.iloc[1]
+
+
+def test_admin_raises_set_point():
+    p = replace(Params(), duration_s=6 * 3600, initial_pct=97, admin_delay_min_s=600, admin_delay_max_s=600)
+    pol = AdminPolicy(True, AdminActionType.RAISE_THRESHOLD, 5.0)
+    r = simulate(SimConfig(p, admin_policy=pol))
+    # Uso ≥ 95 %: notificación inmediata; 10 min después el admin sube θi de 80 a 85
+    assert r.timeseries.loc[r.timeseries["t_s"] == 601, "theta_pct"].item() == 85
+    assert count(r, E.EV_ADMIN) >= 1
+
+
+def test_prometheus_recovery_event():
+    p = replace(Params(), duration_s=3 * 3600)
+    r = simulate(SimConfig(p, failures=(Failure(Component.PROMETHEUS, 30, 90),),
+                           admin_policy=AdminPolicy(enabled=False)))
+    assert count(r, E.EV_NODATA) == 1 and count(r, E.EV_DATA_BACK) == 1
+
+
+def test_prometheus_recovery_event_while_above_threshold():
+    p = replace(Params(), duration_s=3 * 3600, initial_pct=85)
+    r = simulate(SimConfig(p, failures=(Failure(Component.PROMETHEUS, 30, 90),),
+                           admin_policy=AdminPolicy(enabled=False)))
+    assert count(r, E.EV_DATA_BACK) == 1

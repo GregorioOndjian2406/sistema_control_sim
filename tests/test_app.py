@@ -112,3 +112,24 @@ def test_regime_banner():
     t_steady = int(ts.loc[ts["regime"] == 0, "t_s"].iloc[0] // 60) + 1
     at.slider(key="cursor_min").set_value(t_steady).run()
     assert any("ESTACIONARIO" in s.value for s in at.success)
+
+
+def test_failures_and_admin_controls():
+    at = AppTest.from_file(APP, default_timeout=60).run()
+    at.checkbox(key="ans_on").check().run()
+    at.number_input(key="ans_from").set_value(0).run()
+    at.number_input(key="ans_to").set_value(48 * 60).run()
+    next(b for b in at.button if "Simular" in b.label).click().run()
+    assert not at.exception
+    cfg = at.session_state["cfg_run"]
+    assert len(cfg.failures) == 1 and cfg.admin_policy.enabled
+    res = at.session_state["result"]
+    # Ansible caído: no se libera nada, se escala y el admin (liberar 20 GB) actúa
+    assert res.metrics["prunes"] == 0
+    assert (res.events["tipo"] == "Ansible sin efecto").any()
+    assert (res.events["tipo"] == "acción del admin").any()
+    assert "Ansible caído" in at.session_state["failures"] and at.session_state["failures"]["Ansible caído"]
+    # Cambiar la acción del admin
+    at.selectbox(key="admin_action").set_value("Subir el set point").run()
+    next(b for b in at.button if "Simular" in b.label).click().run()
+    assert at.session_state["cfg_run"].admin_policy.value == 5.0

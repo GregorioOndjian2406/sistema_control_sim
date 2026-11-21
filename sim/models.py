@@ -23,6 +23,7 @@ class AdminActionType(str, Enum):
     PRUNE = "limpieza manual (prune)"
     FREE_NONREC = "liberar datos no recuperables (GB)"
     SET_THRESHOLD = "cambiar umbral (%)"
+    RAISE_THRESHOLD = "subir el set point (puntos)"
     SILENCE = "silenciar alerta (min)"
 
 

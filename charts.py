@@ -19,14 +19,46 @@ C_STEADY = "rgba(27,175,122,0.12)"      # zona estacionaria θi ± 5
 C_TRANSIENT = "rgba(250,178,25,0.13)"   # periodos en régimen transitorio
 
 
-def regime_intervals(ts: pd.DataFrame) -> list[tuple[float, float]]:
-    """Intervalos [inicio, fin) (s) en régimen transitorio, a partir de la serie completa."""
-    tr = (ts["regime"].to_numpy() == 1).astype(np.int8)
+C_PROM_DOWN = "rgba(82,81,78,0.18)"
+C_ANSIBLE_DOWN = "rgba(208,59,59,0.14)"
+
+
+def intervals(ts: pd.DataFrame, mask: np.ndarray) -> list[tuple[float, float]]:
+    """Intervalos [inicio, fin) (s) en los que `mask` es verdadero (serie completa)."""
+    tr = np.asarray(mask).astype(np.int8)
     t = ts["t_s"].to_numpy(dtype=float)
     edges = np.diff(np.r_[0, tr, 0])
     starts, ends = np.flatnonzero(edges == 1), np.flatnonzero(edges == -1)
     step = t[1] - t[0] if len(t) > 1 else 1.0
     return [(t[a], t[b - 1] + step) for a, b in zip(starts, ends)]
+
+
+def regime_intervals(ts: pd.DataFrame) -> list[tuple[float, float]]:
+    """Intervalos en régimen transitorio."""
+    return intervals(ts, ts["regime"].to_numpy() == 1)
+
+
+def failure_intervals(ts: pd.DataFrame) -> dict[str, list[tuple[float, float]]]:
+    """Periodos con Prometheus o Ansible caídos."""
+    return {"Prometheus caído": intervals(ts, ts["prom_up"].to_numpy() == 0),
+            "Ansible caído": intervals(ts, ts["ansible_up"].to_numpy() == 0)}
+
+
+def _band_trace(spans: list[tuple[float, float]], end: float, div: float, y0: float, y1: float,
+                color: str, name: str) -> go.Scatter | None:
+    """Rectángulos verticales (hasta `end`) en un único trazo, separados por None."""
+    bx: list = []
+    by: list = []
+    for a, b in spans:
+        if a > end:
+            break
+        b = min(b, end)
+        bx += [a / div, a / div, b / div, b / div, None]
+        by += [y0, y1, y1, y0, None]
+    if not bx:
+        return None
+    return go.Scatter(x=bx, y=by, fill="toself", fillcolor=color, line=dict(width=0), mode="lines",
+                      name=name, hoverinfo="skip")
 
 
 def time_axis(duration_s: float) -> tuple[float, str]:
@@ -52,12 +84,14 @@ def decimate(ts: pd.DataFrame, max_points: int = 2000) -> pd.DataFrame:
 
 def usage_figure(ts: pd.DataFrame, p: Params, cursor_s: float | None = None,
                  markers: pd.DataFrame | None = None,
-                 transient: list[tuple[float, float]] | None = None) -> go.Figure:
+                 transient: list[tuple[float, float]] | None = None,
+                 failures: dict[str, list[tuple[float, float]]] | None = None) -> go.Figure:
     """Gráfica de uso. `ts` son las series (ya reducidas con `decimate`).
 
     `markers` (de `alerts.markers`) añade un símbolo por evento hasta el cursor.
     `transient` (de `regime_intervals`) sombrea los periodos en régimen transitorio; además se
-    dibuja siempre la zona estacionaria θi ± STEADY_BAND_PCT.
+    dibuja siempre la zona estacionaria θi ± STEADY_BAND_PCT. `failures` (de `failure_intervals`)
+    sombrea en la parte alta de la gráfica los periodos con Prometheus o Ansible caídos.
 
     Con `cursor_s` la línea se dibuja solo hasta ese instante (reproducción animada) y se marca
     con un cursor vertical; el eje X siempre abarca toda la simulación.
@@ -69,20 +103,18 @@ def usage_figure(ts: pd.DataFrame, p: Params, cursor_s: float | None = None,
 
     fig = go.Figure()
 
-    # Periodos transitorios (un único trazo con rectángulos separados por None)
+    end = cursor_s if cursor_s is not None else p.duration_s
+    # Periodos transitorios
     if transient:
-        end = cursor_s if cursor_s is not None else p.duration_s
-        bx: list = []
-        by: list = []
-        for a, b in transient:
-            if a > end:
-                break
-            b = min(b, end)
-            bx += [a / div, a / div, b / div, b / div, None]
-            by += [0, 105, 105, 0, None]
-        if bx:
-            fig.add_trace(go.Scatter(x=bx, y=by, fill="toself", fillcolor=C_TRANSIENT, line=dict(width=0),
-                                     mode="lines", name="Régimen transitorio", hoverinfo="skip"))
+        tr = _band_trace(transient, end, div, 0, 105, C_TRANSIENT, "Régimen transitorio")
+        if tr is not None:
+            fig.add_trace(tr)
+    # Fallos internos: franjas en la parte alta (101-105 %) para no tapar la línea de uso
+    for (name, spans), (y0, y1), color in zip((failures or {}).items(), ((102, 105), (99, 102)),
+                                               (C_PROM_DOWN, C_ANSIBLE_DOWN)):
+        tr = _band_trace(spans, end, div, y0, y1, color, name)
+        if tr is not None:
+            fig.add_trace(tr)
 
     # Zona estacionaria θi ± banda, hasta el final del eje (con el θi del último punto dibujado)
     theta = ts["theta_pct"].to_numpy()

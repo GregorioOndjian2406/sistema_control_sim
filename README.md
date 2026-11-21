@@ -56,6 +56,13 @@ python -m sim --variabilidad 30 --semilla 2            # valores aleatorios (±3
    - *Perturbaciones*: una entrada por tipo (despliegues, logs, builds, volúmenes/BD, temporales).
      Cantidad 0 o periodo 0 desactiva el tipo.
    - *Estado inicial*: uso inicial (%) y parte recuperable (%).
+   - *Fallos internos*: casillas **Prometheus caído** y **Ansible caído**, cada una con minuto de
+     inicio y fin. Prometheus caído = lazo abierto (estado SIN DATOS, alerta *No data* al admin);
+     Ansible caído = el controlador dispara pero el prune no libera nada.
+   - *Administrador (lazo manual)*: casilla **activo** (por defecto sí), **acción** al recibir una
+     notificación — liberar X GB no recuperables (20 GB), ordenar una limpieza manual, subir el set
+     point X puntos (5) o silenciar las alertas X min (120) — y retardo de respuesta mín/máx
+     (15-60 min, aleatorio según la semilla).
    - *Aleatoriedad*: casilla **Valores aleatorios** (activada por defecto), **Variabilidad (± %)**
      (30 % por defecto) y **semilla** con botón **🎲** (nueva semilla y vuelve a simular). La misma
      semilla da siempre la misma simulación. Desactivada la casilla, el comportamiento es exacto.
@@ -91,6 +98,8 @@ python -m sim --variabilidad 30 --semilla 2            # valores aleatorios (±3
    verticales naranjas = periodos en régimen transitorio (hasta el instante actual).
    **Marcadores** de eventos sobre la línea de uso (▲ alerta, △ repetida, ▽ ignorada, ● prune,
    ◆ admin, ★ caída); al pasar el ratón se ve el mensaje.
+   **Fallos**: franjas en la parte alta de la gráfica (gris = Prometheus caído, rojo = Ansible
+   caído). En la lectura del instante se indica si algún bloque está caído.
    Si se cambia un parámetro aparece un aviso hasta volver a pulsar *Simular*.
 
 ## Escenarios
@@ -120,8 +129,8 @@ cada uno probado por el usuario antes de continuar:
 3. Reproducción animada ✔
 4. Contador de alertas y notificaciones ✔
    - 4b. Valores aleatorios (petición del usuario tras probar el PR 4) ✔
-5. Indicador estacionario/transitorio + bandas en la gráfica ← **este PR**
-6. Fallos internos (Prometheus / Ansible caídos) y administrador simulado
+5. Indicador estacionario/transitorio + bandas en la gráfica ✔
+6. Fallos internos (Prometheus / Ansible caídos) y administrador simulado ← **este PR**
 7. Eliminación del código antiguo y README final
 
 Decisiones tomadas con el usuario para el rediseño:
@@ -185,6 +194,11 @@ Decisiones tomadas con el usuario para el rediseño:
 - **Régimen (PR 5)**: banner de color sobre la gráfica (verde/naranja) con el % del tiempo en
   estacionario hasta ahora; en la gráfica, franja horizontal de la zona estacionaria y franjas
   verticales en los periodos transitorios.
+- **Fallos y administrador (PR 6)**: casillas con minuto de inicio/fin por bloque; administrador
+  simulado con **acción seleccionable** (liberar GB no recuperables, limpieza manual, subir el
+  set point X puntos, silenciar X min). Nueva acción `RAISE_THRESHOLD` (sube θi en lugar de fijar
+  un valor absoluto). Eventos nuevos en notificaciones/marcadores: 📵 sin datos, 📶 Prometheus
+  recuperado, 🛠️ acción del admin.
 - **Flujo de trabajo**: una rama por entrega desde `tst`, publicada en `origin`; el usuario abre
   el PR, lo prueba y lo fusiona antes de la siguiente.
 
@@ -256,6 +270,14 @@ python -m pytest
 ```
 
 ## Registro de cambios
+
+### 2026-11-21 — PR 6: fallos internos y administrador
+- Barra lateral: *Fallos internos* (Prometheus / Ansible caídos con inicio y fin) y
+  *Administrador* (activo, acción, valor, retardo mín/máx).
+- Motor: acción `RAISE_THRESHOLD`; evento `datos recuperados` al volver Prometheus (corrige que
+  no se registraba si el uso seguía por encima de θi).
+- Gráfica: franjas de fallo; lectura del instante con el estado de los bloques.
+- Pruebas de fallos, acciones del admin y recuperación de Prometheus.
 
 ### 2026-11-21 — PR 5: indicador de régimen
 - Banner ESTACIONARIO / TRANSITORIO con % del tiempo en estacionario.

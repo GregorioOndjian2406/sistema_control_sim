@@ -11,9 +11,20 @@ import pandas as pd
 import streamlit as st
 
 import alerts
-from charts import decimate, regime_intervals, usage_figure
+from charts import decimate, failure_intervals, regime_intervals, usage_figure
 from playback import advance, in_window, slow_windows
-from sim import AdminPolicy, DisturbanceProfile, Params, Regime, SimConfig, State, simulate
+from sim import (
+    AdminActionType,
+    AdminPolicy,
+    Component,
+    DisturbanceProfile,
+    Failure,
+    Params,
+    Regime,
+    SimConfig,
+    State,
+    simulate,
+)
 from sim.params import STEADY_BAND_PCT
 
 st.set_page_config(page_title="Control de disco Docker", page_icon="💽", layout="wide")
@@ -72,6 +83,44 @@ with st.sidebar.expander("Estado inicial", expanded=False):
     rec_pct = st.slider("Parte recuperable del uso inicial (%)", 0, 100,
                         int(round(P.initial_reclaimable_frac * 100)), 5)
 
+# Acciones del administrador simulado: etiqueta -> (tipo, unidad del valor, valor por defecto)
+ADMIN_ACTIONS = {
+    "Liberar GB no recuperables (rotar logs / archivar BD)": (AdminActionType.FREE_NONREC, "GB", 20.0),
+    "Ordenar una limpieza manual (prune)": (AdminActionType.PRUNE, None, 0.0),
+    "Subir el set point": (AdminActionType.RAISE_THRESHOLD, "puntos", 5.0),
+    "Silenciar las alertas": (AdminActionType.SILENCE, "min", 120.0),
+}
+
+with st.sidebar.expander("Fallos internos", expanded=False):
+    st.caption("Prometheus caído: lazo abierto y alerta *No data*. Ansible caído: el controlador "
+               "dispara pero no se libera espacio.")
+    failures = []
+    for comp, label, key in ((Component.PROMETHEUS, "Prometheus caído", "prom"),
+                             (Component.ANSIBLE, "Ansible caído", "ans")):
+        on = st.checkbox(label, key=f"{key}_on")
+        c1, c2 = st.columns(2)
+        f0 = c1.number_input("desde (min)", 0, 30 * 24 * 60, 60, 10, key=f"{key}_from", disabled=not on)
+        f1 = c2.number_input("hasta (min)", 0, 30 * 24 * 60, 600, 10, key=f"{key}_to", disabled=not on)
+        if on and f1 > f0:
+            failures.append(Failure(comp, float(f0), float(f1)))
+
+with st.sidebar.expander("Administrador (lazo manual)", expanded=False):
+    admin_on = st.checkbox("Administrador simulado activo", value=True, key="admin_on",
+                           help="Responde a cada notificación tras un retardo aleatorio con la acción elegida.")
+    admin_label = st.selectbox("Acción al recibir una notificación", list(ADMIN_ACTIONS), key="admin_action",
+                               disabled=not admin_on)
+    a_type, a_unit, a_default = ADMIN_ACTIONS[admin_label]
+    admin_value = 0.0
+    if a_unit:
+        admin_value = st.number_input(f"Valor ({a_unit})", 0.0, 10000.0, a_default, 1.0,
+                                      key=f"admin_value_{a_type.name}", disabled=not admin_on)
+    c1, c2 = st.columns(2)
+    adm_min = c1.number_input("Retardo mín (min)", 0, 24 * 60, P.admin_delay_min_s // 60, 5, key="adm_min",
+                              disabled=not admin_on)
+    adm_max = c2.number_input("Retardo máx (min)", 0, 24 * 60, P.admin_delay_max_s // 60, 5, key="adm_max",
+                              disabled=not admin_on)
+
+
 def new_seed() -> None:
     st.session_state["seed"] = random.randint(0, 99_999)
     st.session_state["force_run"] = True
@@ -104,6 +153,8 @@ try:
         initial_pct=float(initial),
         initial_reclaimable_frac=rec_pct / 100.0,
         duration_s=int(duration_h) * 3600,
+        admin_delay_min_s=int(adm_min) * 60,
+        admin_delay_max_s=int(adm_max) * 60,
     )
     params.validate()
 except ValueError as exc:
@@ -111,7 +162,8 @@ except ValueError as exc:
     st.stop()
 
 profile = DisturbanceProfile(deploy_gb, deploy_every, logs, build_gb, build_every, volume, temp_gb, temp_every)
-cfg = SimConfig(params, profile.to_disturbances(v), admin_policy=AdminPolicy(enabled=False), seed=int(seed))
+cfg = SimConfig(params, profile.to_disturbances(v), failures=tuple(failures),
+                admin_policy=AdminPolicy(admin_on, a_type, float(admin_value)), seed=int(seed))
 
 ss = st.session_state
 if run_clicked or ss.pop("force_run", False) or "result" not in ss:
@@ -121,6 +173,7 @@ if run_clicked or ss.pop("force_run", False) or "result" not in ss:
     ss["slow_windows"] = slow_windows(res.timeseries)
     ss["markers"] = alerts.markers(res.events, res.timeseries, cfg.params.dt_s)
     ss["transient"] = regime_intervals(res.timeseries)
+    ss["failures"] = failure_intervals(res.timeseries)
     ss["toast_from"] = 0.0
     ss["cursor_min"], ss["playing"], ss["cursor_exact_s"] = 0, False, 0.0
 
@@ -217,7 +270,14 @@ def player() -> None:
               help="Recuperable / no recuperable")
     m3.caption(f"recuperable {row['rec_gb']:.1f} · no recuperable {row['nonrec_gb']:.1f}")
     m4.metric("Controlador (Grafana)", STATE_LABELS[State(int(row['state']))])
-    m4.caption(f"u = {int(row['u'])}" + (" · Ansible ejecutándose" if row["ansible_running"] else ""))
+    status = [f"u = {int(row['u'])}"]
+    if row["ansible_running"]:
+        status.append("Ansible ejecutándose")
+    if not row["prom_up"]:
+        status.append(":red[Prometheus caído]")
+    if not row["ansible_up"]:
+        status.append(":red[Ansible caído]")
+    m4.caption(" · ".join(status))
 
     for col, (label, (n, total)) in zip(st.columns(4), alerts.counts(res.events, cursor_s).items()):
         col.metric(label, f"{n} / {total}", help=alerts.COUNTER_HELP[label] + " (hasta el instante / total)")
@@ -225,7 +285,8 @@ def player() -> None:
     # Puntos reducidos hasta el cursor + el punto exacto del instante actual
     tsp = ss["ts_plot"]
     drawn = pd.concat([tsp[tsp["t_s"] < cursor_s], full.iloc[[i]]])
-    st.plotly_chart(usage_figure(drawn, cfg_run.params, cursor_s, ss["markers"], ss["transient"]), width="stretch",
+    st.plotly_chart(usage_figure(drawn, cfg_run.params, cursor_s, ss["markers"], ss["transient"],
+                                 ss["failures"]), width="stretch",
                     key="usage_chart")
 
     st.subheader("Últimos eventos")
