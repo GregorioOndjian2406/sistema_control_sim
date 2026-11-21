@@ -102,3 +102,13 @@ def test_random_toggle_and_dice():
     next(c for c in at.checkbox if c.label == "Valores aleatorios").uncheck().run()
     next(b for b in at.button if "Simular" in b.label).click().run()
     assert at.session_state["cfg_run"].params.prune_variability == 0
+
+
+def test_regime_banner():
+    at = AppTest.from_file(APP, default_timeout=60).run()
+    # t = 0: uso inicial 60 %, lejos de 80 ± 5 → transitorio
+    assert any("TRANSITORIO" in w.value for w in at.warning)
+    ts = at.session_state["result"].timeseries
+    t_steady = int(ts.loc[ts["regime"] == 0, "t_s"].iloc[0] // 60) + 1
+    at.slider(key="cursor_min").set_value(t_steady).run()
+    assert any("ESTACIONARIO" in s.value for s in at.success)

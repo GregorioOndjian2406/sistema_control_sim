@@ -72,18 +72,23 @@ python -m sim --variabilidad 30 --semilla 2            # valores aleatorios (±3
    - **Lectura del instante actual**: tiempo simulado, uso del disco (%), GB usados (recuperable /
      no recuperable) y estado del controlador (NORMAL / PENDIENTE / DISPARADA) con u y si Ansible
      se está ejecutando.
-3. **Contadores de alertas** (en vivo, `hasta el instante / total`): alertas disparadas (incluye
+3. **Régimen**: banner grande sobre la gráfica, 🟢 **ESTACIONARIO** (uso a ±5 puntos de θi) o
+   🟠 **TRANSITORIO**, con la zona estacionaria actual y el % del tiempo en estacionario hasta el
+   instante actual.
+4. **Contadores de alertas** (en vivo, `hasta el instante / total`): alertas disparadas (incluye
    las repetidas al acabar el tiempo que se ignora la alerta), prunes ejecutados, notificaciones
    al admin y **alertas ignoradas** (disparadas dentro del tiempo que se ignora la alerta, sin
    prune).
-4. **Notificaciones**: durante la reproducción, al pasar por un evento aparece una notificación
+5. **Notificaciones**: durante la reproducción, al pasar por un evento aparece una notificación
    emergente (🚨 alerta disparada, 🔁 repetida, 🔕 ignorada, 🧹 prune ejecutado, 📨 notificación
    al admin, 🔥 uso crítico, 💥 disco lleno); máximo 3 por refresco, el resto se resume. Al mover
    el slider en pausa no se notifica lo saltado. Debajo de la gráfica, lista de los **últimos 8
    eventos** hasta el instante actual.
-5. **Gráfica**: uso del disco (%) frente al tiempo (horas, o días si dura más de 3 días), dibujado
+6. **Gráfica**: uso del disco (%) frente al tiempo (horas, o días si dura más de 3 días), dibujado
    hasta el instante actual con un cursor vertical; el eje abarca toda la simulación. La zona
    gris es lo no recuperable y la azul clara lo recuperable; líneas en θi, 95 % y 100 %.
+   **Bandas de régimen**: franja horizontal verde = zona estacionaria (θi ± 5) y franjas
+   verticales naranjas = periodos en régimen transitorio (hasta el instante actual).
    **Marcadores** de eventos sobre la línea de uso (▲ alerta, △ repetida, ▽ ignorada, ● prune,
    ◆ admin, ★ caída); al pasar el ratón se ve el mensaje.
    Si se cambia un parámetro aparece un aviso hasta volver a pulsar *Simular*.
@@ -114,8 +119,8 @@ cada uno probado por el usuario antes de continuar:
 2. Dashboard simple: controles + gráfica estática ✔
 3. Reproducción animada ✔
 4. Contador de alertas y notificaciones ✔
-   - 4b. Valores aleatorios (petición del usuario tras probar el PR 4) ← **este PR**
-5. Indicador estacionario/transitorio + bandas en la gráfica
+   - 4b. Valores aleatorios (petición del usuario tras probar el PR 4) ✔
+5. Indicador estacionario/transitorio + bandas en la gráfica ← **este PR**
 6. Fallos internos (Prometheus / Ansible caídos) y administrador simulado
 7. Eliminación del código antiguo y README final
 
@@ -177,6 +182,9 @@ Decisiones tomadas con el usuario para el rediseño:
   el prune tienen su propio flujo aleatorio derivado de la semilla, así que cambiar una
   perturbación no altera los valores aleatorios de las demás. **Activado por defecto**, con casilla
   para volver al comportamiento exacto. La semilla también fija el retardo de ejecución de Ansible.
+- **Régimen (PR 5)**: banner de color sobre la gráfica (verde/naranja) con el % del tiempo en
+  estacionario hasta ahora; en la gráfica, franja horizontal de la zona estacionaria y franjas
+  verticales en los periodos transitorios.
 - **Flujo de trabajo**: una rama por entrega desde `tst`, publicada en `origin`; el usuario abre
   el PR, lo prueba y lo fusiona antes de la siguiente.
 
@@ -248,6 +256,12 @@ python -m pytest
 ```
 
 ## Registro de cambios
+
+### 2026-11-21 — PR 5: indicador de régimen
+- Banner ESTACIONARIO / TRANSITORIO con % del tiempo en estacionario.
+- `charts.regime_intervals` y bandas de régimen en `usage_figure` (zona θi ± 5 y periodos
+  transitorios).
+- Pruebas de intervalos, capas de la gráfica y banner.
 
 ### 2026-11-21 — PR 4b: valores aleatorios
 - `Disturbance.variability` y `DisturbanceProfile.to_disturbances(variability)`: tamaño e

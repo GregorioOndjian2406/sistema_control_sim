@@ -11,9 +11,10 @@ import pandas as pd
 import streamlit as st
 
 import alerts
-from charts import decimate, usage_figure
+from charts import decimate, regime_intervals, usage_figure
 from playback import advance, in_window, slow_windows
-from sim import AdminPolicy, DisturbanceProfile, Params, SimConfig, State, simulate
+from sim import AdminPolicy, DisturbanceProfile, Params, Regime, SimConfig, State, simulate
+from sim.params import STEADY_BAND_PCT
 
 st.set_page_config(page_title="Control de disco Docker", page_icon="💽", layout="wide")
 
@@ -119,6 +120,7 @@ if run_clicked or ss.pop("force_run", False) or "result" not in ss:
     ss["result"], ss["cfg_run"], ss["ts_plot"] = res, cfg, decimate(res.timeseries, PLOT_POINTS)
     ss["slow_windows"] = slow_windows(res.timeseries)
     ss["markers"] = alerts.markers(res.events, res.timeseries, cfg.params.dt_s)
+    ss["transient"] = regime_intervals(res.timeseries)
     ss["toast_from"] = 0.0
     ss["cursor_min"], ss["playing"], ss["cursor_exact_s"] = 0, False, 0.0
 
@@ -198,6 +200,16 @@ def player() -> None:
     if ss["playing"] and slow_on and in_window(cursor_s, ss["slow_windows"]):
         st.markdown(":orange-badge[🐢 Cámara lenta · 1 min/s]")
 
+    # Insignia de régimen (estacionario si |uso − θi| <= banda)
+    steady_share = 100.0 * float((full["regime"].to_numpy()[: i + 1] == Regime.STEADY).mean())
+    lo, hi = row["theta_pct"] - STEADY_BAND_PCT, row["theta_pct"] + STEADY_BAND_PCT
+    detail = (f"uso {row['usage_pct']:.1f} %, zona estacionaria {lo:.0f}-{hi:.0f} % · "
+              f"{steady_share:.0f} % del tiempo en estacionario hasta ahora")
+    if int(row["regime"]) == Regime.STEADY:
+        st.success(f"### 🟢 ESTACIONARIO\n{detail}")
+    else:
+        st.warning(f"### 🟠 TRANSITORIO\n{detail}")
+
     m1, m2, m3, m4 = st.columns(4)
     m1.metric("Tiempo simulado", fmt_clock(cursor_s))
     m2.metric("Uso del disco", f"{row['usage_pct']:.1f} %")
@@ -213,7 +225,7 @@ def player() -> None:
     # Puntos reducidos hasta el cursor + el punto exacto del instante actual
     tsp = ss["ts_plot"]
     drawn = pd.concat([tsp[tsp["t_s"] < cursor_s], full.iloc[[i]]])
-    st.plotly_chart(usage_figure(drawn, cfg_run.params, cursor_s, ss["markers"]), width="stretch",
+    st.plotly_chart(usage_figure(drawn, cfg_run.params, cursor_s, ss["markers"], ss["transient"]), width="stretch",
                     key="usage_chart")
 
     st.subheader("Últimos eventos")

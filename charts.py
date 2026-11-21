@@ -6,7 +6,7 @@ import pandas as pd
 import plotly.graph_objects as go
 
 from alerts import EVENT_STYLES
-from sim.params import Params
+from sim.params import STEADY_BAND_PCT, Params
 
 C_USAGE = "#2a78d6"
 C_NONREC = "rgba(120,120,115,0.35)"
@@ -15,6 +15,18 @@ C_THETA = "#ec835a"
 C_CRIT = "#d03b3b"
 C_FULL = "#52514e"
 C_GRID = "rgba(128,128,128,0.18)"
+C_STEADY = "rgba(27,175,122,0.12)"      # zona estacionaria θi ± 5
+C_TRANSIENT = "rgba(250,178,25,0.13)"   # periodos en régimen transitorio
+
+
+def regime_intervals(ts: pd.DataFrame) -> list[tuple[float, float]]:
+    """Intervalos [inicio, fin) (s) en régimen transitorio, a partir de la serie completa."""
+    tr = (ts["regime"].to_numpy() == 1).astype(np.int8)
+    t = ts["t_s"].to_numpy(dtype=float)
+    edges = np.diff(np.r_[0, tr, 0])
+    starts, ends = np.flatnonzero(edges == 1), np.flatnonzero(edges == -1)
+    step = t[1] - t[0] if len(t) > 1 else 1.0
+    return [(t[a], t[b - 1] + step) for a, b in zip(starts, ends)]
 
 
 def time_axis(duration_s: float) -> tuple[float, str]:
@@ -39,10 +51,13 @@ def decimate(ts: pd.DataFrame, max_points: int = 2000) -> pd.DataFrame:
 
 
 def usage_figure(ts: pd.DataFrame, p: Params, cursor_s: float | None = None,
-                 markers: pd.DataFrame | None = None) -> go.Figure:
+                 markers: pd.DataFrame | None = None,
+                 transient: list[tuple[float, float]] | None = None) -> go.Figure:
     """Gráfica de uso. `ts` son las series (ya reducidas con `decimate`).
 
     `markers` (de `alerts.markers`) añade un símbolo por evento hasta el cursor.
+    `transient` (de `regime_intervals`) sombrea los periodos en régimen transitorio; además se
+    dibuja siempre la zona estacionaria θi ± STEADY_BAND_PCT.
 
     Con `cursor_s` la línea se dibuja solo hasta ese instante (reproducción animada) y se marca
     con un cursor vertical; el eje X siempre abarca toda la simulación.
@@ -53,6 +68,33 @@ def usage_figure(ts: pd.DataFrame, p: Params, cursor_s: float | None = None,
     x = ts["t_s"] / div
 
     fig = go.Figure()
+
+    # Periodos transitorios (un único trazo con rectángulos separados por None)
+    if transient:
+        end = cursor_s if cursor_s is not None else p.duration_s
+        bx: list = []
+        by: list = []
+        for a, b in transient:
+            if a > end:
+                break
+            b = min(b, end)
+            bx += [a / div, a / div, b / div, b / div, None]
+            by += [0, 105, 105, 0, None]
+        if bx:
+            fig.add_trace(go.Scatter(x=bx, y=by, fill="toself", fillcolor=C_TRANSIENT, line=dict(width=0),
+                                     mode="lines", name="Régimen transitorio", hoverinfo="skip"))
+
+    # Zona estacionaria θi ± banda, hasta el final del eje (con el θi del último punto dibujado)
+    theta = ts["theta_pct"].to_numpy()
+    if len(theta):
+        zx = np.r_[x.to_numpy(), p.duration_s / div]
+        zt = np.r_[theta, theta[-1]]
+        fig.add_trace(go.Scatter(x=zx, y=zt - STEADY_BAND_PCT, line=dict(width=0, shape="hv"),
+                                 hoverinfo="skip", showlegend=False))
+        fig.add_trace(go.Scatter(x=zx, y=zt + STEADY_BAND_PCT, fill="tonexty", fillcolor=C_STEADY,
+                                 line=dict(width=0, shape="hv"), hoverinfo="skip",
+                                 name=f"Zona estacionaria (θi ± {STEADY_BAND_PCT:.0f})"))
+
     fig.add_trace(go.Scatter(
         x=x, y=ts["nonrec_pct"], name="No recuperable", fill="tozeroy", line=dict(width=0),
         fillcolor=C_NONREC, hovertemplate="%{y:.1f} %<extra>No recuperable</extra>",
