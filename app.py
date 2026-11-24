@@ -1,0 +1,303 @@
+"""Dashboard Streamlit: simulación del control de espacio en disco de una VM Docker.
+
+Ejecutar con:  streamlit run app.py
+"""
+from __future__ import annotations
+
+import random
+import time
+
+import pandas as pd
+import streamlit as st
+
+import alerts
+from charts import decimate, failure_intervals, regime_intervals, usage_figure
+from playback import advance, in_window, slow_windows
+from sim import (
+    AdminActionType,
+    AdminPolicy,
+    Component,
+    DisturbanceProfile,
+    Failure,
+    Params,
+    Regime,
+    SimConfig,
+    State,
+    simulate,
+)
+from sim.params import STEADY_BAND_PCT
+
+st.set_page_config(page_title="Control de disco Docker", page_icon="💽", layout="wide")
+
+MAX_TOASTS = 3  # notificaciones emergentes por fotograma (el resto se resume)
+FRAME_S = 0.2  # intervalo de refresco de la animación (s reales)
+PLOT_POINTS = 1000  # puntos de la gráfica (se conservan picos y bajadas)
+SPEEDS = {"1 min/s": 60, "10 min/s": 600, "1 h/s": 3600, "6 h/s": 6 * 3600, "1 día/s": 86400}
+STATE_LABELS = {State.NO_DATA: "SIN DATOS", State.NORMAL: "NORMAL", State.PENDING: "PENDIENTE",
+                State.FIRING: "DISPARADA"}
+P, D = Params(), DisturbanceProfile()
+
+
+def fmt_clock(t_s: float) -> str:
+    t = int(t_s)
+    d, h, m = t // 86400, (t % 86400) // 3600, (t % 3600) // 60
+    s = t % 60
+    return f"día {d} · {h:02d}:{m:02d}:{s:02d}" if d else f"{h:02d}:{m:02d}:{s:02d}"
+
+# ----------------------------------------------------------------- barra lateral
+st.sidebar.title("💽 Parámetros")
+
+with st.sidebar.expander("Sistema", expanded=True):
+    capacity = st.number_input("Capacidad del disco de la VM (GB)", 1.0, 10000.0, P.capacity_gb, 10.0)
+    threshold = st.slider("Set point θi (%)", 10.0, 99.0, P.threshold_pct, 0.5,
+                          help="Uso máximo permitido. Estacionario si el uso está a ±5 puntos de θi.")
+
+with st.sidebar.expander("Controlador y Ansible", expanded=True):
+    pending_min = st.number_input("Periodo pending de Grafana (min)", 0, 240, P.pending_s // 60, 1,
+                                  help="e > 0 debe mantenerse este tiempo antes de disparar la alerta.")
+    ignore_min = st.number_input("Tiempo que se ignora la alerta (min)", 0, 7 * 24 * 60,
+                                 P.repeat_interval_s // 60, 15,
+                                 help="Tras un prune automático no se lanza otro hasta que pase este tiempo.")
+    prune_gb = st.number_input("GB que elimina docker prune", 0.0, 10000.0, P.prune_gb, 1.0,
+                               help="Como máximo; solo puede borrar datos recuperables.")
+
+with st.sidebar.expander("Perturbaciones (GB que entran)", expanded=True):
+    st.caption("Cantidad 0 o periodo 0 = desactivada.")
+    c1, c2 = st.columns(2)
+    deploy_gb = c1.number_input("Despliegues (GB)", 0.0, 1000.0, D.deploy_gb, 0.5,
+                                help="Imagen nueva en uso; la anterior pasa a recuperable.")
+    deploy_every = c2.number_input("cada (min)", 0.0, 10080.0, D.deploy_every_min, 5.0, key="dep_every")
+    logs = st.number_input("Logs sin rotación (GB/min, no recuperable)", 0.0, 100.0, D.logs_gb_per_min,
+                           0.001, format="%.3f")
+    c1, c2 = st.columns(2)
+    build_gb = c1.number_input("Builds (GB, recuperable)", 0.0, 1000.0, D.build_gb, 0.5)
+    build_every = c2.number_input("cada (min)", 0.0, 10080.0, D.build_every_min, 5.0, key="build_every")
+    volume = st.number_input("Volúmenes/BD (GB/min, no recuperable)", 0.0, 100.0, D.volume_gb_per_min,
+                             0.001, format="%.3f", help="Satura Ansible: el prune no puede borrarlo.")
+    c1, c2 = st.columns(2)
+    temp_gb = c1.number_input("Temporales (GB, no recup.)", 0.0, 1000.0, D.temp_gb, 0.5)
+    temp_every = c2.number_input("cada (min)", 0.0, 10080.0, D.temp_every_min, 5.0, key="temp_every")
+
+with st.sidebar.expander("Estado inicial", expanded=False):
+    initial = st.slider("Uso inicial (%)", 0.0, 100.0, P.initial_pct, 0.5)
+    rec_pct = st.slider("Parte recuperable del uso inicial (%)", 0, 100,
+                        int(round(P.initial_reclaimable_frac * 100)), 5)
+
+# Acciones del administrador simulado: etiqueta -> (tipo, unidad del valor, valor por defecto)
+ADMIN_ACTIONS = {
+    "Liberar GB no recuperables (rotar logs / archivar BD)": (AdminActionType.FREE_NONREC, "GB", 20.0),
+    "Ordenar una limpieza manual (prune)": (AdminActionType.PRUNE, None, 0.0),
+    "Subir el set point": (AdminActionType.RAISE_THRESHOLD, "puntos", 5.0),
+    "Silenciar las alertas": (AdminActionType.SILENCE, "min", 120.0),
+}
+
+with st.sidebar.expander("Fallos internos", expanded=False):
+    st.caption("Prometheus caído: lazo abierto y alerta *No data*. Ansible caído: el controlador "
+               "dispara pero no se libera espacio.")
+    failures = []
+    for comp, label, key in ((Component.PROMETHEUS, "Prometheus caído", "prom"),
+                             (Component.ANSIBLE, "Ansible caído", "ans")):
+        on = st.checkbox(label, key=f"{key}_on")
+        c1, c2 = st.columns(2)
+        f0 = c1.number_input("desde (min)", 0, 30 * 24 * 60, 60, 10, key=f"{key}_from", disabled=not on)
+        f1 = c2.number_input("hasta (min)", 0, 30 * 24 * 60, 600, 10, key=f"{key}_to", disabled=not on)
+        if on and f1 > f0:
+            failures.append(Failure(comp, float(f0), float(f1)))
+
+with st.sidebar.expander("Administrador (lazo manual)", expanded=False):
+    admin_on = st.checkbox("Administrador simulado activo", value=True, key="admin_on",
+                           help="Responde a cada notificación tras un retardo aleatorio con la acción elegida.")
+    admin_label = st.selectbox("Acción al recibir una notificación", list(ADMIN_ACTIONS), key="admin_action",
+                               disabled=not admin_on)
+    a_type, a_unit, a_default = ADMIN_ACTIONS[admin_label]
+    admin_value = 0.0
+    if a_unit:
+        admin_value = st.number_input(f"Valor ({a_unit})", 0.0, 10000.0, a_default, 1.0,
+                                      key=f"admin_value_{a_type.name}", disabled=not admin_on)
+    c1, c2 = st.columns(2)
+    adm_min = c1.number_input("Retardo mín (min)", 0, 24 * 60, P.admin_delay_min_s // 60, 5, key="adm_min",
+                              disabled=not admin_on)
+    adm_max = c2.number_input("Retardo máx (min)", 0, 24 * 60, P.admin_delay_max_s // 60, 5, key="adm_max",
+                              disabled=not admin_on)
+
+
+def new_seed() -> None:
+    st.session_state["seed"] = random.randint(0, 99_999)
+    st.session_state["force_run"] = True
+
+
+with st.sidebar.expander("Aleatoriedad", expanded=True):
+    random_on = st.checkbox("Valores aleatorios", value=True,
+                            help="Tamaño e intervalo de los escalones, ritmo de las rampas y GB del prune "
+                                 "varían alrededor del valor configurado. Desactivado: comportamiento exacto.")
+    variability = st.slider("Variabilidad (± %)", 0, 100, 30, 5, disabled=not random_on,
+                            help="Cada valor se elige al azar entre valor·(1 − v) y valor·(1 + v).")
+    c1, c2 = st.columns([3, 1], vertical_alignment="bottom")
+    seed = c1.number_input("Semilla", 0, 99_999, 1, key="seed",
+                           help="La misma semilla da la misma simulación (para comparar cambios de parámetros).")
+    c2.button("🎲", on_click=new_seed, help="Nueva semilla aleatoria y volver a simular", width="stretch")
+
+v = variability / 100.0 if random_on else 0.0
+duration_h = st.sidebar.number_input("Duración simulada (h)", 1, 30 * 24, P.duration_s // 3600, 1)
+run_clicked = st.sidebar.button("▶ Simular", type="primary", width="stretch")
+
+# ----------------------------------------------------------------- configuración
+try:
+    params = Params(
+        capacity_gb=float(capacity),
+        threshold_pct=float(threshold),
+        pending_s=int(pending_min) * 60,
+        repeat_interval_s=int(ignore_min) * 60,
+        prune_gb=float(prune_gb),
+        prune_variability=v,
+        initial_pct=float(initial),
+        initial_reclaimable_frac=rec_pct / 100.0,
+        duration_s=int(duration_h) * 3600,
+        admin_delay_min_s=int(adm_min) * 60,
+        admin_delay_max_s=int(adm_max) * 60,
+    )
+    params.validate()
+except ValueError as exc:
+    st.error(f"Parámetros no válidos: {exc}")
+    st.stop()
+
+profile = DisturbanceProfile(deploy_gb, deploy_every, logs, build_gb, build_every, volume, temp_gb, temp_every)
+cfg = SimConfig(params, profile.to_disturbances(v), failures=tuple(failures),
+                admin_policy=AdminPolicy(admin_on, a_type, float(admin_value)), seed=int(seed))
+
+ss = st.session_state
+if run_clicked or ss.pop("force_run", False) or "result" not in ss:
+    with st.spinner("Simulando…"):
+        res = simulate(cfg)
+    ss["result"], ss["cfg_run"], ss["ts_plot"] = res, cfg, decimate(res.timeseries, PLOT_POINTS)
+    ss["slow_windows"] = slow_windows(res.timeseries)
+    ss["markers"] = alerts.markers(res.events, res.timeseries, cfg.params.dt_s)
+    ss["transient"] = regime_intervals(res.timeseries)
+    ss["failures"] = failure_intervals(res.timeseries)
+    ss["toast_from"] = 0.0
+    ss["cursor_min"], ss["playing"], ss["cursor_exact_s"] = 0, False, 0.0
+
+cfg_run: SimConfig = ss["cfg_run"]
+end_min = cfg_run.params.duration_s // 60
+
+
+# ----------------------------------------------------------------- controles de reproducción
+def toggle_play() -> None:
+    if not ss["playing"] and ss["cursor_min"] >= end_min:
+        ss["cursor_min"] = 0  # al terminar, ▶ vuelve a empezar
+    ss["playing"] = not ss["playing"]
+    ss["last_tick"] = time.monotonic()
+    ss["cursor_exact_s"] = ss["cursor_min"] * 60.0
+
+
+def restart() -> None:
+    ss["cursor_min"], ss["playing"], ss["cursor_exact_s"] = 0, False, 0.0
+
+
+st.title("Control de espacio en disco de una VM Docker")
+st.caption("node-exporter → Prometheus → Grafana (on-off con periodo pending) → Request Ansible → "
+           "`docker system prune -f`")
+
+if ss["cfg_run"] != cfg:
+    st.info("Has cambiado parámetros. Pulsa **▶ Simular** para actualizar la simulación.")
+
+c_play, c_restart, c_speed, c_slow = st.columns([1, 1, 2, 4], vertical_alignment="bottom")
+c_play.button("⏸ Pausa" if ss["playing"] else "▶ Reproducir", on_click=toggle_play, width="stretch")
+c_restart.button("⏮ Reiniciar", on_click=restart, width="stretch")
+speed_label = c_speed.selectbox("Velocidad (tiempo simulado por segundo)", list(SPEEDS), index=2, key="speed")
+slow_on = c_slow.checkbox("Cámara lenta en cada prune (1 min/s)", value=True, key="slow_on",
+                          help="Al actuar el controlador (u = 1) la reproducción baja a 1 min/s hasta que "
+                               "termina el prune, y luego vuelve a la velocidad elegida.")
+
+
+# ----------------------------------------------------------------- reproducción
+def notify(t0: float, t1: float) -> None:
+    """Notificaciones emergentes de los eventos que la reproducción acaba de pasar."""
+    new = alerts.toasts_between(ss["result"].events, t0, t1)
+    for _, e in new.head(MAX_TOASTS).iterrows():
+        sty = alerts.EVENT_STYLES[e["tipo"]]
+        st.toast(f"**{sty.label}** · {fmt_clock(e['t_s'])}  \n{e['mensaje']}", icon=sty.icon)
+    if len(new) > MAX_TOASTS:
+        st.toast(f"… y {len(new) - MAX_TOASTS} eventos más", icon="➕")
+
+
+@st.fragment(run_every=FRAME_S if ss["playing"] else None)
+def player() -> None:
+    if ss["playing"]:
+        now = time.monotonic()
+        # Si el usuario ha movido el slider durante la reproducción, se continúa desde ahí.
+        if int(ss["cursor_exact_s"] // 60) != ss["cursor_min"]:
+            ss["cursor_exact_s"] = ss["cursor_min"] * 60.0
+        ss["cursor_exact_s"], _ = advance(ss["cursor_exact_s"], now - ss["last_tick"], SPEEDS[speed_label],
+                                          ss["slow_windows"], slow_on)
+        ss["last_tick"] = now
+        finished = ss["cursor_exact_s"] >= end_min * 60
+        if finished:
+            ss["cursor_exact_s"] = end_min * 60.0
+        notify(ss["toast_from"], ss["cursor_exact_s"])
+        ss["toast_from"] = ss["cursor_exact_s"]
+        if finished:
+            ss["cursor_min"], ss["playing"] = end_min, False
+            st.rerun()  # rerun completo para detener el temporizador del fragmento
+        ss["cursor_min"] = int(ss["cursor_exact_s"] // 60)
+
+    st.slider("Instante (min)", 0, end_min, key="cursor_min", format="%d min")
+    # Mientras se reproduce se usa el cursor exacto (en segundos) para que la cámara lenta se vea fluida.
+    cursor_s = ss["cursor_exact_s"] if ss["playing"] else ss["cursor_min"] * 60.0
+    if not ss["playing"]:
+        ss["toast_from"] = cursor_s  # al mover el slider en pausa no se notifica lo saltado
+    res = ss["result"]
+    full = res.timeseries
+    i = min(len(full) - 1, int(cursor_s // cfg_run.params.dt_s))
+    row = full.iloc[i]
+    if ss["playing"] and slow_on and in_window(cursor_s, ss["slow_windows"]):
+        st.markdown(":orange-badge[🐢 Cámara lenta · 1 min/s]")
+
+    # Insignia de régimen (estacionario si |uso − θi| <= banda)
+    steady_share = 100.0 * float((full["regime"].to_numpy()[: i + 1] == Regime.STEADY).mean())
+    lo, hi = row["theta_pct"] - STEADY_BAND_PCT, row["theta_pct"] + STEADY_BAND_PCT
+    detail = (f"uso {row['usage_pct']:.1f} %, zona estacionaria {lo:.0f}-{hi:.0f} % · "
+              f"{steady_share:.0f} % del tiempo en estacionario hasta ahora")
+    if int(row["regime"]) == Regime.STEADY:
+        st.success(f"### 🟢 ESTACIONARIO\n{detail}")
+    else:
+        st.warning(f"### 🟠 TRANSITORIO\n{detail}")
+
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("Tiempo simulado", fmt_clock(cursor_s))
+    m2.metric("Uso del disco", f"{row['usage_pct']:.1f} %")
+    m3.metric("GB usados", f"{row['rec_gb'] + row['nonrec_gb']:.1f} GB",
+              help="Recuperable / no recuperable")
+    m3.caption(f"recuperable {row['rec_gb']:.1f} · no recuperable {row['nonrec_gb']:.1f}")
+    m4.metric("Controlador (Grafana)", STATE_LABELS[State(int(row['state']))])
+    status = [f"u = {int(row['u'])}"]
+    if row["ansible_running"]:
+        status.append("Ansible ejecutándose")
+    if not row["prom_up"]:
+        status.append(":red[Prometheus caído]")
+    if not row["ansible_up"]:
+        status.append(":red[Ansible caído]")
+    m4.caption(" · ".join(status))
+
+    for col, (label, (n, total)) in zip(st.columns(4), alerts.counts(res.events, cursor_s).items()):
+        col.metric(label, f"{n} / {total}", help=alerts.COUNTER_HELP[label] + " (hasta el instante / total)")
+
+    # Puntos reducidos hasta el cursor + el punto exacto del instante actual
+    tsp = ss["ts_plot"]
+    drawn = pd.concat([tsp[tsp["t_s"] < cursor_s], full.iloc[[i]]])
+    st.plotly_chart(usage_figure(drawn, cfg_run.params, cursor_s, ss["markers"], ss["transient"],
+                                 ss["failures"]), width="stretch",
+                    key="usage_chart")
+
+    st.subheader("Últimos eventos")
+    rec = alerts.recent(res.events, cursor_s)
+    if rec.empty:
+        st.caption("Todavía no hay eventos.")
+    for _, e in rec.iterrows():
+        sty = alerts.EVENT_STYLES[e["tipo"]]
+        st.markdown(f"`{fmt_clock(e['t_s'])}` {sty.icon} **{sty.label}** — {e['mensaje']}")
+
+
+player()
+st.caption("Zona gris: datos no recuperables (el prune no puede borrarlos). Zona azul clara: datos "
+           "recuperables. Si el suelo gris sube con el tiempo, Ansible se acerca a la saturación.")
