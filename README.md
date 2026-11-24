@@ -20,14 +20,42 @@ cerrado con realimentación negativa que mantiene el uso del disco por debajo de
 - Python 3.11 o superior (probado con 3.13). En muchas distribuciones Linux el comando es
   `python3`; dentro del entorno virtual activado basta con `python`.
 
+### Linux / macOS
+
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate                # hay que activarlo en cada terminal nueva
 pip install -r requirements.txt          # o requirements-dev.txt para incluir pytest
 ```
 
+### Windows
+
+1. Instalar [Python](https://www.python.org/downloads/windows/) (3.11 o superior). En la primera
+   pantalla del instalador, marcar **"Add python.exe to PATH"**.
+2. Instalar [Git](https://git-scm.com/download/win) y clonar el repositorio (por HTTPS, salvo que
+   haya una clave SSH configurada en GitHub):
+
+   ```powershell
+   git clone https://github.com/GregorioOndjian2406/sistema_control_sim.git
+   cd sistema_control_sim
+   ```
+
+3. Crear el entorno virtual e instalar las dependencias desde **PowerShell**:
+
+   ```powershell
+   py -m venv .venv
+   .venv\Scripts\Activate.ps1               # hay que activarlo en cada terminal nueva
+   pip install -r requirements.txt          # o requirements-dev.txt para incluir pytest
+   ```
+
+   - Si PowerShell responde *"la ejecución de scripts está deshabilitada en este sistema"*,
+     ejecutar una vez `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` y volver a activar.
+   - En `cmd` (Símbolo del sistema) se activa con `.venv\Scripts\activate.bat`.
+   - No copiar la carpeta `.venv` desde Linux: hay que crearla en cada máquina.
+
 Todos los comandos siguientes suponen el entorno virtual activado (el prompt empieza por
-`(.venv)`). Sin activarlo, usa `.venv/bin/python` en lugar de `python`.
+`(.venv)`) y son iguales en Linux, macOS y Windows. Sin activarlo, usa `.venv/bin/python`
+(Linux/macOS) o `.venv\Scripts\python` (Windows) en lugar de `python`.
 
 ## Ejecución
 
@@ -35,7 +63,7 @@ Todos los comandos siguientes suponen el entorno virtual activado (el prompt emp
 streamlit run app.py
 ```
 
-Se abre en <http://localhost:8501>.
+Se abre en <http://localhost:8501>. Para detenerla, `Ctrl+C` en la terminal.
 
 También se puede ejecutar el motor desde la línea de comandos (sin interfaz), útil para probar
 el modelo:
