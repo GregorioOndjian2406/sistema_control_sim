@@ -139,7 +139,7 @@ class DisturbanceProfile:
 
 @dataclass(frozen=True)
 class Failure:
-    """Fallo interno de un bloque del lazo entre `start_min` y `end_min`."""
+    """Perturbación interna (fallo de un bloque del lazo) entre `start_min` y `end_min`."""
 
     component: Component
     start_min: float

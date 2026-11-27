@@ -84,7 +84,7 @@ python -m sim --variabilidad 30 --semilla 2            # valores aleatorios (±3
    - *Perturbaciones*: una entrada por tipo (despliegues, logs, builds, volúmenes/BD, temporales).
      Cantidad 0 o periodo 0 desactiva el tipo.
    - *Estado inicial*: uso inicial (%) y parte recuperable (%).
-   - *Fallos internos*: casillas **Prometheus caído** y **Ansible caído**, cada una con minuto de
+   - *Perturbaciones internas*: casillas **Prometheus caído** y **Ansible caído**, cada una con minuto de
      inicio y fin. Prometheus caído = lazo abierto (estado SIN DATOS, alerta *No data* al admin);
      Ansible caído = el controlador dispara pero el prune no libera nada.
    - *Administrador (lazo manual)*: casilla **activo** (por defecto sí), **acción** al recibir una
@@ -298,6 +298,10 @@ python -m pytest
 ```
 
 ## Registro de cambios
+
+### 2026-11-27 — Renombrado: «Perturbaciones internas»
+- La sección de la barra lateral *Fallos internos* pasa a llamarse *Perturbaciones internas*
+  (mismo comportamiento: Prometheus / Ansible caídos).
 
 ### 2026-11-21 — PR 6: fallos internos y administrador
 - Barra lateral: *Fallos internos* (Prometheus / Ansible caídos con inicio y fin) y

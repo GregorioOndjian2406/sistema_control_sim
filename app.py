@@ -91,7 +91,7 @@ ADMIN_ACTIONS = {
     "Silenciar las alertas": (AdminActionType.SILENCE, "min", 120.0),
 }
 
-with st.sidebar.expander("Fallos internos", expanded=False):
+with st.sidebar.expander("Perturbaciones internas", expanded=False):
     st.caption("Prometheus caído: lazo abierto y alerta *No data*. Ansible caído: el controlador "
                "dispara pero no se libera espacio.")
     failures = []

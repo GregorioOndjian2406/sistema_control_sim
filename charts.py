@@ -109,7 +109,7 @@ def usage_figure(ts: pd.DataFrame, p: Params, cursor_s: float | None = None,
         tr = _band_trace(transient, end, div, 0, 105, C_TRANSIENT, "Régimen transitorio")
         if tr is not None:
             fig.add_trace(tr)
-    # Fallos internos: franjas en la parte alta (101-105 %) para no tapar la línea de uso
+    # Perturbaciones internas: franjas en la parte alta (101-105 %) para no tapar la línea de uso
     for (name, spans), (y0, y1), color in zip((failures or {}).items(), ((102, 105), (99, 102)),
                                                (C_PROM_DOWN, C_ANSIBLE_DOWN)):
         tr = _band_trace(spans, end, div, y0, y1, color, name)
