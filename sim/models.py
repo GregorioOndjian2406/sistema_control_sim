@@ -42,6 +42,9 @@ class Disturbance:
       estar en uso (no recuperable) y la imagen anterior pasa a recuperable (la mueve el
       motor). `reclaimable` se ignora.
 
+    `origin_min` desplaza todos los instantes (inicio y fin) sin aleatoriedad: se usa para las
+    perturbaciones que empiezan con un cambio de configuración a mitad de la simulación.
+
     `variability` (0-1) añade aleatoriedad, uniforme en [x·(1 − v), x·(1 + v)]:
     - escalones: tamaño de cada escalón e intervalo hasta el siguiente (y el instante del primero);
     - rampas: el ritmo cambia cada `RAMP_SEGMENT_MIN` minutos.
@@ -55,6 +58,7 @@ class Disturbance:
     every_min: float = 0.0
     label: str = ""
     variability: float = 0.0
+    origin_min: float = 0.0
 
     def add_to(self, d_rec: np.ndarray, d_nonrec: np.ndarray, d_deploy: np.ndarray, dt_s: int,
                rng: np.random.Generator | None = None) -> None:
@@ -68,9 +72,10 @@ class Disturbance:
             target = d_deploy
         else:
             target = d_rec if self.reclaimable else d_nonrec
-        end_s = (self.end_min if self.end_min is not None else n * dt_s / 60) * 60
+        origin_s = self.origin_min * 60
+        end_s = origin_s + self.end_min * 60 if self.end_min is not None else n * dt_s
         if self.kind in (DistKind.STEP, DistKind.DEPLOY):
-            t = jitter(self.start_min * 60)
+            t = origin_s + jitter(self.start_min * 60)
             while True:
                 i = int(round(t / dt_s))
                 if i >= n or (self.every_min > 0 and t >= end_s):
@@ -81,7 +86,7 @@ class Disturbance:
                     break
                 t += max(float(dt_s), jitter(self.every_min * 60))
         else:
-            i0 = max(0, int(round(self.start_min * 60 / dt_s)))
+            i0 = max(0, int(round((origin_s + self.start_min * 60) / dt_s)))
             i1 = min(n, int(round(end_s / dt_s)))
             if i1 > i0:
                 if v > 0:
@@ -116,18 +121,23 @@ class DisturbanceProfile:
     temp_gb: float = 0.0
     temp_every_min: float = 60.0
 
-    def to_disturbances(self, variability: float = 0.0) -> tuple[Disturbance, ...]:
-        """Perturbaciones activas; `variability` (0-1) las hace aleatorias (ver `Disturbance`)."""
+    def to_disturbances(self, variability: float = 0.0, origin_min: float = 0.0) -> tuple[Disturbance, ...]:
+        """Perturbaciones activas; `variability` (0-1) las hace aleatorias (ver `Disturbance`).
+
+        Con `origin_min` empiezan en ese instante: el primer escalón llega a origen + periodo.
+        """
         out: list[Disturbance] = []
         v = variability
 
         def step(kind: DistKind, gb: float, every: float, rec: bool, label: str) -> None:
             if gb > 0 and every > 0:
-                out.append(Disturbance(kind, every, gb, rec, every_min=every, label=label, variability=v))
+                out.append(Disturbance(kind, every, gb, rec, every_min=every, label=label, variability=v,
+                                       origin_min=origin_min))
 
         def ramp(rate: float, label: str) -> None:
             if rate > 0:
-                out.append(Disturbance(DistKind.RAMP, 0.0, rate, False, label=label, variability=v))
+                out.append(Disturbance(DistKind.RAMP, 0.0, rate, False, label=label, variability=v,
+                                       origin_min=origin_min))
 
         step(DistKind.DEPLOY, self.deploy_gb, self.deploy_every_min, False, "Despliegues")
         ramp(self.logs_gb_per_min, "Logs sin rotación")

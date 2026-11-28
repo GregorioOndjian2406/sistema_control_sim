@@ -49,6 +49,7 @@ EV_CRITICAL = "crítico"
 EV_OUTAGE = "caída del servicio"
 EV_RECOVERED = "servicio recuperado"
 EV_REGIME = "régimen"
+EV_CHANGE = "cambio de configuración"
 EV_INFO = "info"
 
 
@@ -60,6 +61,23 @@ class SimConfig:
     admin_policy: AdminPolicy = field(default_factory=AdminPolicy)
     admin_actions: tuple[AdminAction, ...] = ()
     seed: int = 0
+    changes: tuple[ConfigChange, ...] = ()
+
+
+@dataclass(frozen=True)
+class ConfigChange:
+    """Nueva configuración que rige desde `t_s` (cambio hecho con la simulación en pausa).
+
+    Lo anterior a `t_s` no cambia: el estado de la planta y del controlador continúa. De `cfg` se
+    usan los parámetros (salvo el estado inicial, `dt_s` y `sample_period_s`), las perturbaciones
+    (que deben empezar en `t_s`, ver `DisturbanceProfile.to_disturbances(origin_min=...)`), los
+    fallos y las acciones del admin dentro del tramo, y la política del admin. La duración total
+    es la del último cambio. `cfg.changes` se ignora.
+    """
+
+    t_s: float
+    cfg: SimConfig
+    label: str = ""
 
 
 @dataclass
@@ -88,35 +106,29 @@ class _Simulator:
         self.p = p
         self.rng = np.random.default_rng(cfg.seed)
         self.dt = p.dt_s
-        self.n = int(p.duration_s // p.dt_s) + 1
+        changes = sorted(cfg.changes, key=lambda c: c.t_s)
+        for c in changes:
+            c.cfg.params.validate()
+            if c.cfg.params.dt_s != p.dt_s or c.cfg.params.sample_period_s != p.sample_period_s:
+                raise ValueError("Un cambio de configuración no puede cambiar dt ni T")
+        last = changes[-1].cfg.params if changes else p
+        self.n = int(last.duration_s // self.dt) + 1
+        # Tramos [inicio, fin) en pasos, cada uno con su configuración
+        starts = [0] + [min(self.n, max(0, int(round(c.t_s / self.dt)))) for c in changes]
+        self.segments = [(a, b, c_cfg) for a, b, c_cfg in
+                         zip(starts, starts[1:] + [self.n], [cfg] + [c.cfg for c in changes])]
+        self.change_at = {starts[k + 1]: c for k, c in enumerate(changes)}
 
         # Perturbaciones precalculadas (GB añadidos en cada paso)
         self.d_rec = np.zeros(self.n)
         self.d_nonrec = np.zeros(self.n)
         self.d_deploy = np.zeros(self.n)  # GB de la imagen nueva en cada despliegue
-        # Cada perturbación y el prune tienen su propio flujo aleatorio derivado de la semilla:
-        # cambiar una perturbación no altera los valores aleatorios de las demás.
-        for k, d in enumerate(cfg.disturbances):
-            d.add_to(self.d_rec, self.d_nonrec, self.d_deploy, self.dt,
-                     rng=np.random.default_rng([cfg.seed, 1, k]))
-        self.prune_rng = np.random.default_rng([cfg.seed, 2])
-
-        # Disponibilidad de los bloques
         self.prom_up = np.ones(self.n, dtype=bool)
         self.ansible_up = np.ones(self.n, dtype=bool)
-        for f in cfg.failures:
-            i0, i1 = f.mask(self.n, self.dt)
-            if f.component == Component.PROMETHEUS:
-                self.prom_up[i0:i1] = False
-            else:
-                self.ansible_up[i0:i1] = False
-
-        # Acciones del admin programadas por el usuario: índice de paso -> acciones
         self.scheduled: dict[int, list[AdminAction]] = {}
-        for a in cfg.admin_actions:
-            i = int(round(a.time_min * 60 / self.dt))
-            if 0 <= i < self.n:
-                self.scheduled.setdefault(i, []).append(a)
+        for seg, (a, b, c_cfg) in enumerate(self.segments):
+            self._load_segment(seg, a, b, c_cfg)
+        self.prune_rng = np.random.default_rng([cfg.seed, 2])
 
         # Estado de la planta
         v0 = p.capacity_gb * p.initial_pct / 100.0
@@ -148,6 +160,38 @@ class _Simulator:
         self.events: list[tuple[float, str, str]] = []
         self.dead_times: list[float] = []
         self.counts = {"prunes": 0, "escalations": 0, "outages": 0, "fires": 0}
+
+    def _load_segment(self, seg: int, a: int, b: int, c: SimConfig) -> None:
+        """Perturbaciones, fallos y acciones programadas del tramo [a, b) según su configuración."""
+        if b <= a:
+            return
+        rec, nonrec, deploy = np.zeros(self.n), np.zeros(self.n), np.zeros(self.n)
+        # Cada perturbación y el prune tienen su propio flujo aleatorio derivado de la semilla:
+        # cambiar una perturbación no altera los valores aleatorios de las demás.
+        for k, d in enumerate(c.disturbances):
+            key = [c.seed, 1, k] if seg == 0 else [c.seed, 1, k, seg]
+            d.add_to(rec, nonrec, deploy, self.dt, rng=np.random.default_rng(key))
+        self.d_rec[a:b], self.d_nonrec[a:b], self.d_deploy[a:b] = rec[a:b], nonrec[a:b], deploy[a:b]
+        for f in c.failures:
+            i0, i1 = f.mask(self.n, self.dt)
+            i0, i1 = max(i0, a), min(i1, b)
+            if i1 > i0:
+                if f.component == Component.PROMETHEUS:
+                    self.prom_up[i0:i1] = False
+                else:
+                    self.ansible_up[i0:i1] = False
+        for act in c.admin_actions:
+            i = int(round(act.time_min * 60 / self.dt))
+            if a <= i < b:
+                self.scheduled.setdefault(i, []).append(act)
+
+    def apply_change(self, t: float, change: ConfigChange) -> None:
+        """Pasa a la configuración del cambio; el estado de la planta y del controlador continúa."""
+        old = self.p
+        self.cfg, self.p = change.cfg, change.cfg.params
+        if self.p.threshold_pct != old.threshold_pct:
+            self.theta = self.p.threshold_pct
+        self.log(t, EV_CHANGE, change.label or "Nueva configuración desde este instante")
 
     # ------------------------------------------------------------------ utilidades
     @property
@@ -399,9 +443,12 @@ class _Simulator:
         ansible_running = np.zeros(n, dtype=np.int8)
         regime = np.empty(n, dtype=np.int8)
         disturbance_gb = self.d_rec + self.d_nonrec + self.d_deploy  # GB que entran en cada paso
+        capacity = np.empty(n)
 
         for i in range(n):
             t = float(t_arr[i])
+            if i in self.change_at:
+                self.apply_change(t, self.change_at[i])
             self.apply_disturbance(i)
             self.process_job(i, t)
             self.process_admin(i, t)
@@ -426,6 +473,7 @@ class _Simulator:
             state[i] = int(self.state)
             u[i] = 1 if self.u_active else 0
             theta[i] = self.theta
+            capacity[i] = self.p.capacity_gb
             if self.job is not None and self.job.t_start <= t:
                 ansible_running[i] = 1
 
@@ -436,7 +484,8 @@ class _Simulator:
                 "measured_pct": measured,
                 "rec_gb": rec,
                 "nonrec_gb": nonrec,
-                "nonrec_pct": 100.0 * nonrec / p.capacity_gb,
+                "nonrec_pct": 100.0 * nonrec / capacity,
+                "capacity_gb": capacity,
                 "u": u,
                 "state": state,
                 "theta_pct": theta,

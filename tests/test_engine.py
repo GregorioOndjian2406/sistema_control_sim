@@ -1,6 +1,8 @@
 """Pruebas del motor de simulación frente al comportamiento esperado (AGENTS.md §9-10)."""
 from dataclasses import replace
 
+import numpy as np
+
 import pytest
 
 from sim import (
@@ -234,3 +236,55 @@ def test_prometheus_recovery_event_while_above_threshold():
     r = simulate(SimConfig(p, failures=(Failure(Component.PROMETHEUS, 30, 90),),
                            admin_policy=AdminPolicy(enabled=False)))
     assert count(r, E.EV_DATA_BACK) == 1
+
+
+def _base(v=0.0, **kw):
+    from sim import AdminPolicy, DisturbanceProfile, Params, SimConfig
+    p = Params(prune_variability=v, **kw)
+    return SimConfig(p, DisturbanceProfile().to_disturbances(v), admin_policy=AdminPolicy(enabled=False), seed=3)
+
+
+def test_identical_change_does_not_alter_run():
+    from dataclasses import replace
+
+    from sim import ConfigChange, DisturbanceProfile, simulate
+    prof = DisturbanceProfile(deploy_gb=0.0, logs_gb_per_min=0.02)  # solo rampas: no hay periodo que reiniciar
+    base = replace(_base(), disturbances=prof.to_disturbances())
+    t = 10 * 3600
+    same = replace(base, disturbances=prof.to_disturbances(0.0, origin_min=t / 60))
+    a = simulate(base).timeseries
+    b = simulate(replace(base, changes=(ConfigChange(t, same, "igual"),))).timeseries
+    assert np.allclose(a["usage_pct"], b["usage_pct"])
+
+
+def test_steps_restart_period_at_change():
+    from dataclasses import replace
+
+    from sim import ConfigChange, DisturbanceProfile, simulate
+    base = _base()
+    t = 10 * 3600 + 7 * 60
+    prof = DisturbanceProfile(deploy_gb=2.0, deploy_every_min=30.0, logs_gb_per_min=0.0)
+    b = simulate(replace(base, changes=(ConfigChange(t, replace(base, disturbances=prof.to_disturbances(
+        origin_min=t / 60)), ""),))).timeseries
+    steps = b.loc[(b["t_s"] >= t) & (b["disturbance_gb"] > 0), "t_s"]
+    assert steps.iloc[0] == t + 30 * 60
+
+
+def test_change_keeps_past_and_switches_params():
+    from dataclasses import replace
+
+    from sim import ConfigChange, DisturbanceProfile, Params, simulate
+    from sim.engine import EV_CHANGE
+    base = _base(0.3)
+    t = 6 * 3600
+    new = replace(base, params=Params(threshold_pct=70.0, prune_variability=0.3, duration_s=60 * 3600),
+                  disturbances=DisturbanceProfile(volume_gb_per_min=0.05).to_disturbances(0.3, origin_min=t / 60))
+    a = simulate(base)
+    b = simulate(replace(base, changes=(ConfigChange(t, new, "cambio"),)))
+    i = t // base.params.dt_s
+    assert (a.timeseries["usage_pct"].iloc[:i] == b.timeseries["usage_pct"].iloc[:i]).all()
+    assert len(b.timeseries) == 60 * 3600 + 1
+    assert b.timeseries["theta_pct"].iloc[i] == 70.0
+    assert ((b.events["tipo"] == EV_CHANGE) & (b.events["t_s"] == t)).sum() == 1
+    # Primer escalón del nuevo tramo en t + periodo (sin despliegues: solo rampas desde t)
+    assert b.timeseries["disturbance_gb"].iloc[i:].min() > 0

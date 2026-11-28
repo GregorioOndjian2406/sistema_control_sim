@@ -21,6 +21,14 @@ C_TRANSIENT = "rgba(250,178,25,0.13)"   # periodos en régimen transitorio
 
 C_PROM_DOWN = "rgba(82,81,78,0.18)"
 C_ANSIBLE_DOWN = "rgba(208,59,59,0.14)"
+C_CHANGE = "#6250d6"
+
+
+def _change_lines(fig: go.Figure, changes: list[float] | None, end: float, div: float) -> None:
+    """Línea vertical discontinua en cada cambio de configuración hecho en pausa (hasta `end`)."""
+    for t in changes or ():
+        if t <= end:
+            fig.add_vline(x=t / div, line=dict(color=C_CHANGE, width=1.5, dash="dash"))
 
 
 def intervals(ts: pd.DataFrame, mask: np.ndarray) -> list[tuple[float, float]]:
@@ -85,13 +93,15 @@ def decimate(ts: pd.DataFrame, max_points: int = 2000) -> pd.DataFrame:
 def usage_figure(ts: pd.DataFrame, p: Params, cursor_s: float | None = None,
                  markers: pd.DataFrame | None = None,
                  transient: list[tuple[float, float]] | None = None,
-                 failures: dict[str, list[tuple[float, float]]] | None = None) -> go.Figure:
+                 failures: dict[str, list[tuple[float, float]]] | None = None,
+                 changes: list[float] | None = None) -> go.Figure:
     """Gráfica de uso. `ts` son las series (ya reducidas con `decimate`).
 
     `markers` (de `alerts.markers`) añade un símbolo por evento hasta el cursor.
     `transient` (de `regime_intervals`) sombrea los periodos en régimen transitorio; además se
     dibuja siempre la zona estacionaria θi ± STEADY_BAND_PCT. `failures` (de `failure_intervals`)
     sombrea en la parte alta de la gráfica los periodos con Prometheus o Ansible caídos.
+    `changes` (instantes en s) marca con una línea discontinua cada cambio de configuración.
 
     Con `cursor_s` la línea se dibuja solo hasta ese instante (reproducción animada) y se marca
     con un cursor vertical; el eje X siempre abarca toda la simulación.
@@ -155,6 +165,7 @@ def usage_figure(ts: pd.DataFrame, p: Params, cursor_s: float | None = None,
                 text=sub["mensaje"], hovertemplate="%{text}<extra>" + st_.label + "</extra>",
             ))
 
+    _change_lines(fig, changes, end, div)
     if cursor_s is not None:
         fig.add_vline(x=cursor_s / div, line=dict(color=C_FULL, width=1))
 
@@ -202,7 +213,7 @@ SIGNALS = (
 
 
 def signal_figures(ts: pd.DataFrame, bins: pd.DataFrame, p: Params,
-                   cursor_s: float | None = None) -> list[go.Figure]:
+                   cursor_s: float | None = None, changes: list[float] | None = None) -> list[go.Figure]:
     """Las 6 gráficas de señales del lazo, una figura cada una, en el orden de `SIGNALS`.
 
     `ts` son las series reducidas (`decimate`) y `bins` las de `signal_bins`. Se dibujan hasta
@@ -229,6 +240,7 @@ def signal_figures(ts: pd.DataFrame, bins: pd.DataFrame, p: Params,
             fig.update_yaxes(range=[0, 105])
         else:
             fig.update_yaxes(rangemode="tozero" if col == "dist_gb_min" else "normal")
+        _change_lines(fig, changes, cursor_s if cursor_s is not None else p.duration_s, div)
         if cursor_s is not None:
             fig.add_vline(x=cursor_s / div, line=dict(color=C_FULL, width=1))
         fig.update_yaxes(title_text=yunit, gridcolor=C_GRID)

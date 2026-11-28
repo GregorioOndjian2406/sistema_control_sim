@@ -17,6 +17,7 @@ from sim import (
     AdminActionType,
     AdminPolicy,
     Component,
+    ConfigChange,
     DisturbanceProfile,
     Failure,
     Params,
@@ -48,17 +49,18 @@ def fmt_clock(t_s: float) -> str:
 st.sidebar.title("💽 Parámetros")
 
 with st.sidebar.expander("Sistema", expanded=True):
-    capacity = st.number_input("Capacidad del disco de la VM (GB)", 1.0, 10000.0, P.capacity_gb, 10.0)
-    threshold = st.slider("Set point θi (%)", 10.0, 99.0, P.threshold_pct, 0.5,
+    capacity = st.number_input("Capacidad del disco de la VM (GB)", 1.0, 10000.0, P.capacity_gb, 10.0,
+                               key="capacity")
+    threshold = st.slider("Set point θi (%)", 10.0, 99.0, P.threshold_pct, 0.5, key="threshold",
                           help="Uso máximo permitido. Estacionario si el uso está a ±5 puntos de θi.")
 
 with st.sidebar.expander("Controlador y Ansible", expanded=True):
-    pending_min = st.number_input("Periodo pending de Grafana (min)", 0, 240, P.pending_s // 60, 1,
+    pending_min = st.number_input("Periodo pending de Grafana (min)", 0, 240, P.pending_s // 60, 1, key="pending_min",
                                   help="e > 0 debe mantenerse este tiempo antes de disparar la alerta.")
     ignore_min = st.number_input("Tiempo que se ignora la alerta (min)", 0, 7 * 24 * 60,
-                                 P.repeat_interval_s // 60, 15,
+                                 P.repeat_interval_s // 60, 15, key="ignore_min",
                                  help="Tras un prune automático no se lanza otro hasta que pase este tiempo.")
-    prune_gb = st.number_input("GB que elimina docker prune", 0.0, 10000.0, P.prune_gb, 1.0,
+    prune_gb = st.number_input("GB que elimina docker prune", 0.0, 10000.0, P.prune_gb, 1.0, key="prune_gb",
                                help="Valor medio: cada prune elimina un valor aleatorio entre "
                                     "GB·(1 − v) y GB·(1 + v), con v la variabilidad de *Aleatoriedad* "
                                     "(siempre, aunque *Valores aleatorios* esté desactivado). "
@@ -67,24 +69,24 @@ with st.sidebar.expander("Controlador y Ansible", expanded=True):
 with st.sidebar.expander("Perturbaciones (GB que entran)", expanded=True):
     st.caption("Cantidad 0 o periodo 0 = desactivada.")
     c1, c2 = st.columns(2)
-    deploy_gb = c1.number_input("Despliegues (GB)", 0.0, 1000.0, D.deploy_gb, 0.5,
+    deploy_gb = c1.number_input("Despliegues (GB)", 0.0, 1000.0, D.deploy_gb, 0.5, key="deploy_gb",
                                 help="Imagen nueva en uso; la anterior pasa a recuperable.")
     deploy_every = c2.number_input("cada (min)", 0.0, 10080.0, D.deploy_every_min, 5.0, key="dep_every")
     logs = st.number_input("Logs sin rotación (GB/min, no recuperable)", 0.0, 100.0, D.logs_gb_per_min,
-                           0.001, format="%.3f")
+                           0.001, format="%.3f", key="logs")
     c1, c2 = st.columns(2)
-    build_gb = c1.number_input("Builds (GB, recuperable)", 0.0, 1000.0, D.build_gb, 0.5)
+    build_gb = c1.number_input("Builds (GB, recuperable)", 0.0, 1000.0, D.build_gb, 0.5, key="build_gb")
     build_every = c2.number_input("cada (min)", 0.0, 10080.0, D.build_every_min, 5.0, key="build_every")
     volume = st.number_input("Volúmenes/BD (GB/min, no recuperable)", 0.0, 100.0, D.volume_gb_per_min,
-                             0.001, format="%.3f", help="Satura Ansible: el prune no puede borrarlo.")
+                             0.001, format="%.3f", key="volume", help="Satura Ansible: el prune no puede borrarlo.")
     c1, c2 = st.columns(2)
-    temp_gb = c1.number_input("Temporales (GB, no recup.)", 0.0, 1000.0, D.temp_gb, 0.5)
+    temp_gb = c1.number_input("Temporales (GB, no recup.)", 0.0, 1000.0, D.temp_gb, 0.5, key="temp_gb")
     temp_every = c2.number_input("cada (min)", 0.0, 10080.0, D.temp_every_min, 5.0, key="temp_every")
 
 with st.sidebar.expander("Estado inicial", expanded=False):
-    initial = st.slider("Uso inicial (%)", 0.0, 100.0, P.initial_pct, 0.5)
+    initial = st.slider("Uso inicial (%)", 0.0, 100.0, P.initial_pct, 0.5, key="initial")
     rec_pct = st.slider("Parte recuperable del uso inicial (%)", 0, 100,
-                        int(round(P.initial_reclaimable_frac * 100)), 5)
+                        int(round(P.initial_reclaimable_frac * 100)), 5, key="rec_pct")
 
 # Acciones del administrador simulado: etiqueta -> (tipo, unidad del valor, valor por defecto)
 ADMIN_ACTIONS = {
@@ -130,11 +132,11 @@ def new_seed() -> None:
 
 
 with st.sidebar.expander("Aleatoriedad", expanded=True):
-    random_on = st.checkbox("Perturbaciones aleatorias", value=True,
+    random_on = st.checkbox("Perturbaciones aleatorias", value=True, key="random_on",
                             help="Tamaño e intervalo de los escalones y ritmo de las rampas varían alrededor "
                                  "del valor configurado. Desactivado: perturbaciones exactas. "
                                  "Los GB del prune son siempre aleatorios.")
-    variability = st.slider("Variabilidad (± %)", 0, 100, 30, 5,
+    variability = st.slider("Variabilidad (± %)", 0, 100, 30, 5, key="variability",
                             help="Cada valor se elige al azar entre valor·(1 − v) y valor·(1 + v). "
                                  "Se aplica siempre a los GB del prune y, si la casilla está activada, "
                                  "a las perturbaciones.")
@@ -145,7 +147,8 @@ with st.sidebar.expander("Aleatoriedad", expanded=True):
 
 prune_v = variability / 100.0             # GB del prune: siempre aleatorios
 v = prune_v if random_on else 0.0          # perturbaciones: solo con la casilla activada
-duration_h = st.sidebar.number_input("Duración simulada (h)", 1, 30 * 24, P.duration_s // 3600, 1)
+duration_h = st.sidebar.number_input("Duración simulada (h)", 1, 30 * 24, P.duration_s // 3600, 1,
+                                     key="duration_h")
 run_clicked = st.sidebar.button("▶ Simular", type="primary", width="stretch")
 
 # ----------------------------------------------------------------- configuración
@@ -169,24 +172,114 @@ except ValueError as exc:
     st.stop()
 
 profile = DisturbanceProfile(deploy_gb, deploy_every, logs, build_gb, build_every, volume, temp_gb, temp_every)
-cfg = SimConfig(params, profile.to_disturbances(v), failures=tuple(failures),
-                admin_policy=AdminPolicy(admin_on, a_type, float(admin_value)), seed=int(seed))
+policy = AdminPolicy(admin_on, a_type, float(admin_value))
+cfg = SimConfig(params, profile.to_disturbances(v), failures=tuple(failures), admin_policy=policy, seed=int(seed))
 
+# ----------------------------------------------------------------- cambios en pausa
+# Con la simulación en pausa, cualquier cambio de la barra lateral se aplica desde el instante
+# actual: lo anterior no cambia y la simulación continúa con la nueva configuración.
 ss = st.session_state
-if run_clicked or ss.pop("force_run", False) or "result" not in ss:
+INITIAL_KEYS = ("initial", "rec_pct")  # el estado inicial solo tiene sentido en t = 0
+KEY_LABELS = {
+    "capacity": "Capacidad (GB)", "threshold": "θi (%)", "pending_min": "Pending (min)",
+    "ignore_min": "Tiempo que se ignora la alerta (min)", "prune_gb": "GB del prune",
+    "deploy_gb": "Despliegues (GB)", "dep_every": "Despliegues cada (min)", "logs": "Logs (GB/min)",
+    "build_gb": "Builds (GB)", "build_every": "Builds cada (min)", "volume": "Volúmenes/BD (GB/min)",
+    "temp_gb": "Temporales (GB)", "temp_every": "Temporales cada (min)", "initial": "Uso inicial (%)",
+    "rec_pct": "Parte recuperable (%)", "prom_on": "Prometheus caído", "prom_from": "Prometheus caído desde",
+    "prom_to": "Prometheus caído hasta", "ans_on": "Ansible caído", "ans_from": "Ansible caído desde",
+    "ans_to": "Ansible caído hasta", "admin_on": "Admin activo", "admin_action": "Acción del admin",
+    "adm_min": "Retardo admin mín", "adm_max": "Retardo admin máx", "random_on": "Perturbaciones aleatorias",
+    "variability": "Variabilidad (%)", "seed": "Semilla", "duration_h": "Duración (h)",
+}
+
+
+def widget_snapshot() -> dict:
+    """Valores actuales de la barra lateral (para detectar cambios y para deshacerlos)."""
+    keys = list(KEY_LABELS) + [k for k in ss if str(k).startswith("admin_value_")]
+    return {k: ss[k] for k in keys if k in ss}
+
+
+def live(snap: dict) -> dict:
+    return {k: val for k, val in snap.items() if k not in INITIAL_KEYS}
+
+
+def describe(old: dict, new: dict) -> str:
+    def fmt(x) -> str:
+        return ("sí" if x else "no") if isinstance(x, bool) else f"{x:g}" if isinstance(x, float) else str(x)
+    parts = [f"{KEY_LABELS.get(k, 'Valor acción admin')}: {fmt(old.get(k))} → {fmt(new[k])}"
+             for k in new if k not in INITIAL_KEYS and old.get(k) != new[k]]
+    return "; ".join(parts) or "Nueva configuración"
+
+
+def run_simulation(base: SimConfig, changes: list[dict]) -> None:
+    full = SimConfig(base.params, base.disturbances, base.failures, base.admin_policy, base.admin_actions,
+                     base.seed, changes=tuple(ConfigChange(c["t_s"], c["cfg"], c["label"]) for c in changes))
     with st.spinner("Simulando…"):
-        res = simulate(cfg)
-    ss["result"], ss["cfg_run"], ss["ts_plot"] = res, cfg, decimate(res.timeseries, PLOT_POINTS)
+        res = simulate(full)
+    ss["result"], ss["cfg_run"], ss["ts_plot"] = res, full, decimate(res.timeseries, PLOT_POINTS)
+    ss["base_cfg"], ss["changes"] = base, changes
+    ss["params_last"] = changes[-1]["cfg"].params if changes else base.params
     ss["slow_windows"] = slow_windows(res.timeseries)
-    ss["markers"] = alerts.markers(res.events, res.timeseries, cfg.params.dt_s)
+    ss["markers"] = alerts.markers(res.events, res.timeseries, base.params.dt_s)
     ss["transient"] = regime_intervals(res.timeseries)
     ss["failures"] = failure_intervals(res.timeseries)
     ss["bins"] = signal_bins(res.timeseries, PLOT_POINTS)
+
+
+def restart_with(base: SimConfig, snap: dict) -> None:
+    run_simulation(base, [])
+    ss["base_snap"] = snap
     ss["toast_from"] = 0.0
     ss["cursor_min"], ss["playing"], ss["cursor_exact_s"] = 0, False, 0.0
 
+
+def applied_snap(t_s: float | None = None) -> dict:
+    """Barra lateral en vigor en `t_s` (por defecto, la del último cambio)."""
+    snaps = [c["snap"] for c in ss["changes"] if t_s is None or c["t_s"] <= t_s]
+    return snaps[-1] if snaps else ss["base_snap"]
+
+
+def undo_change() -> None:
+    """Quita el último cambio y devuelve la barra lateral a los valores anteriores."""
+    ss["changes"] = ss["changes"][:-1]
+    for k, val in applied_snap().items():
+        if ss.get(k) != val:
+            ss[k] = val
+    ss["resimulate"] = True
+
+
+snap = widget_snapshot()
+if run_clicked or ss.pop("force_run", False) or "result" not in ss:
+    restart_with(cfg, snap)
+elif ss.pop("resimulate", False):
+    run_simulation(ss["base_cfg"], ss["changes"])
+    end = ss["params_last"].duration_s // 60
+    ss["cursor_min"] = min(ss["cursor_min"], end)
+    ss["cursor_exact_s"] = ss["cursor_min"] * 60.0
+elif live(snap) != live(applied_snap()):
+    t_change = ss["cursor_min"] * 60.0
+    if ss["playing"]:
+        st.info("Pausa la reproducción para aplicar los cambios desde el instante actual "
+                "(o pulsa **▶ Simular** para empezar de nuevo).")
+    elif t_change == 0:
+        restart_with(cfg, snap)
+    elif params.duration_s <= t_change:
+        st.error("La duración simulada debe ser mayor que el instante actual para aplicar el cambio.")
+    else:
+        new_cfg = SimConfig(params, profile.to_disturbances(v, origin_min=t_change / 60),
+                            failures=tuple(failures), admin_policy=policy, seed=int(seed))
+        # Un cambio en un instante anterior descarta los cambios posteriores.
+        kept = [c for c in ss["changes"] if c["t_s"] < t_change]
+        label = describe(applied_snap(t_change), snap)
+        run_simulation(ss["base_cfg"], kept + [{"t_s": t_change, "cfg": new_cfg, "label": label, "snap": snap}])
+        ss["toast_from"] = t_change
+        st.toast(f"**Cambio aplicado** desde {t_change / 60:.0f} min  \n{label}", icon="🔧")
+elif {k: snap.get(k) for k in INITIAL_KEYS} != {k: applied_snap().get(k) for k in INITIAL_KEYS}:
+    st.info("El estado inicial solo se aplica al empezar: pulsa **▶ Simular** o vuelve a t = 0.")
+
 cfg_run: SimConfig = ss["cfg_run"]
-end_min = cfg_run.params.duration_s // 60
+end_min = ss["params_last"].duration_s // 60
 
 
 # ----------------------------------------------------------------- controles de reproducción
@@ -206,16 +299,19 @@ st.title("Control de espacio en disco de una VM Docker")
 st.caption("node-exporter → Prometheus → Grafana (on-off con periodo pending) → Request Ansible → "
            "`docker system prune -f`")
 
-if ss["cfg_run"] != cfg:
-    st.info("Has cambiado parámetros. Pulsa **▶ Simular** para actualizar la simulación.")
+st.caption("En pausa, cualquier cambio de la barra lateral se aplica **desde el instante actual** y la "
+           "simulación continúa con la nueva configuración (línea discontinua 🔧 en las gráficas).")
 
-c_play, c_restart, c_speed, c_slow = st.columns([1, 1, 2, 4], vertical_alignment="bottom")
+c_play, c_restart, c_speed, c_slow, c_undo = st.columns([1, 1, 2, 3, 2], vertical_alignment="bottom")
 c_play.button("⏸ Pausa" if ss["playing"] else "▶ Reproducir", on_click=toggle_play, width="stretch")
 c_restart.button("⏮ Reiniciar", on_click=restart, width="stretch")
 speed_label = c_speed.selectbox("Velocidad (tiempo simulado por segundo)", list(SPEEDS), index=2, key="speed")
 slow_on = c_slow.checkbox("Cámara lenta en cada prune (1 min/s)", value=True, key="slow_on",
                           help="Al actuar el controlador (u = 1) la reproducción baja a 1 min/s hasta que "
                                "termina el prune, y luego vuelve a la velocidad elegida.")
+n_changes = len(ss["changes"])
+c_undo.button(f"↩ Deshacer último cambio ({n_changes})", on_click=undo_change, disabled=not n_changes,
+              width="stretch", help="Quita el último cambio aplicado en pausa y restaura la barra lateral.")
 
 
 # ----------------------------------------------------------------- reproducción
@@ -293,12 +389,14 @@ def player() -> None:
     # Puntos reducidos hasta el cursor + el punto exacto del instante actual
     tsp = ss["ts_plot"]
     drawn = pd.concat([tsp[tsp["t_s"] < cursor_s], full.iloc[[i]]])
-    st.plotly_chart(usage_figure(drawn, cfg_run.params, cursor_s, ss["markers"], ss["transient"],
-                                 ss["failures"]), width="stretch",
+    p_plot = ss["params_last"]
+    change_ts = [c["t_s"] for c in ss["changes"]]
+    st.plotly_chart(usage_figure(drawn, p_plot, cursor_s, ss["markers"], ss["transient"],
+                                 ss["failures"], change_ts), width="stretch",
                     key="usage_chart")
 
     st.subheader("Señales del lazo")
-    sig = signal_figures(drawn, ss["bins"], cfg_run.params, cursor_s)
+    sig = signal_figures(drawn, ss["bins"], p_plot, cursor_s, change_ts)
     for row_figs in (sig[0:2], sig[2:4], sig[4:6]):
         for col, fig in zip(st.columns(2), row_figs):
             col.plotly_chart(fig, width="stretch", key=f"signal_{fig.layout.uirevision}")

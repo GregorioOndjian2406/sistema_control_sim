@@ -34,6 +34,7 @@ EVENT_STYLES: dict[str, EventStyle] = {
     E.EV_CRITICAL: EventStyle("🔥", "Uso crítico", True, None),
     E.EV_OUTAGE: EventStyle("💥", "Disco lleno: servicio caído", True, "star", "#d03b3b"),
     E.EV_RECOVERED: EventStyle("🩹", "Servicio recuperado", False, None),
+    E.EV_CHANGE: EventStyle("🔧", "Cambio de configuración", True, None),
 }
 
 # Contadores: etiqueta -> tipos de evento que suman

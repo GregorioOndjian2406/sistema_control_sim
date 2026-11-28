@@ -11,13 +11,69 @@ def test_dashboard_runs_and_reruns():
     at = AppTest.from_file(APP, default_timeout=60).run()
     assert not at.exception
     assert "result" in at.session_state
-    # Cambiar un parámetro avisa hasta pulsar Simular
-    at.sidebar.number_input[0].set_value(200.0).run()
-    assert any("Simular" in i.value for i in at.info)
+    # En pausa en t = 0 un cambio vuelve a simular desde el principio, sin pulsar Simular
+    at.number_input(key="capacity").set_value(200.0).run()
+    assert not at.exception
+    assert at.session_state["cfg_run"].params.capacity_gb == 200.0
+    assert at.session_state["changes"] == []
     at.sidebar.button[0].click().run()
     assert not at.exception
-    assert not at.info
     assert at.session_state["cfg_run"].params.capacity_gb == 200.0
+
+
+def test_change_while_paused_applies_from_cursor_and_undo():
+    at = AppTest.from_file(APP, default_timeout=60).run()
+    before = at.session_state["result"].timeseries.copy()
+    at.slider(key="cursor_min").set_value(600).run()
+    at.number_input(key="volume").set_value(0.05).run()
+    assert not at.exception
+    changes = at.session_state["changes"]
+    assert len(changes) == 1 and changes[0]["t_s"] == 600 * 60
+    assert "Volúmenes/BD" in changes[0]["label"]
+    assert at.session_state["cursor_min"] == 600  # sigue en el mismo instante
+    after = at.session_state["result"].timeseries
+    i = 600 * 60
+    assert (after["usage_pct"].iloc[:i] == before["usage_pct"].iloc[:i]).all()  # el pasado no cambia
+    assert after["disturbance_gb"].iloc[i:].sum() > before["disturbance_gb"].iloc[i:].sum()
+    assert (at.session_state["result"].events["tipo"] == "cambio de configuración").any()
+    # Segundo cambio más tarde: se acumula
+    at.slider(key="cursor_min").set_value(1200).run()
+    at.slider(key="threshold").set_value(70.0).run()
+    assert len(at.session_state["changes"]) == 2
+    ts = at.session_state["result"].timeseries
+    assert ts["theta_pct"].iloc[1200 * 60 + 1] == 70.0 and ts["theta_pct"].iloc[1200 * 60 - 1] == 80.0
+    # Deshacer: quita el último y restaura la barra lateral
+    next(b for b in at.button if b.label.startswith("↩")).click().run()
+    assert not at.exception
+    assert len(at.session_state["changes"]) == 1
+    assert at.session_state["threshold"] == 80.0
+    assert at.session_state["result"].timeseries["theta_pct"].max() == 80.0
+    # Un cambio en un instante anterior descarta los posteriores
+    at.slider(key="cursor_min").set_value(300).run()
+    at.number_input(key="prune_gb").set_value(10.0).run()
+    assert [c["t_s"] for c in at.session_state["changes"]] == [300 * 60]
+
+
+def test_change_extends_duration_and_initial_state_info():
+    at = AppTest.from_file(APP, default_timeout=60).run()
+    at.slider(key="cursor_min").set_value(48 * 60).run()
+    at.number_input(key="duration_h").set_value(72).run()
+    assert not at.exception
+    assert len(at.session_state["result"].timeseries) == 72 * 3600 + 1
+    at.slider(key="initial").set_value(50.0).run()
+    assert any("estado inicial" in i.value for i in at.info)
+    assert len(at.session_state["changes"]) == 1
+
+
+def test_change_while_playing_waits_for_pause():
+    at = AppTest.from_file(APP, default_timeout=60).run()
+    at.slider(key="cursor_min").set_value(100).run()
+    next(b for b in at.button if "Reproducir" in b.label).click().run()
+    at.number_input(key="volume").set_value(0.05).run()
+    assert any("Pausa" in i.value for i in at.info)
+    assert at.session_state["changes"] == []
+    next(b for b in at.button if "Pausa" in b.label).click().run()
+    assert len(at.session_state["changes"]) == 1
 
 
 def test_playback_advances_and_pauses():

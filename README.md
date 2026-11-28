@@ -106,6 +106,24 @@ python -m sim --variabilidad 30 --semilla 2            # valores aleatorios (±3
      se detiene al inicio del episodio para no saltárselo.
    - **Slider de instante** (min): arrastrarlo salta a cualquier momento, en pausa o reproduciendo.
      Al llegar al final se detiene; *Reproducir* vuelve a empezar.
+   - **Cambios en pausa**: con la reproducción en pausa en el minuto T, **cualquier cambio de la
+     barra lateral se aplica automáticamente desde T** (sin pulsar *Simular*): lo anterior a T no
+     cambia y la simulación continúa con la nueva configuración al pulsar *Reproducir*. Se puede
+     cambiar todo (set point, capacidad, prune, pending, tiempo que se ignora la alerta,
+     perturbaciones, perturbaciones internas, administrador, aleatoriedad, semilla y duración, que
+     puede alargarse). Excepciones:
+     - el *Estado inicial* solo se aplica en t = 0 (a mitad de simulación aparece un aviso);
+     - en t = 0 un cambio vuelve a simular desde el principio;
+     - durante la reproducción, el cambio espera a que se pulse *Pausa* (aparece un aviso);
+     - en las perturbaciones periódicas el periodo se reinicia en T: el primer escalón nuevo
+       llega en T + periodo; las rampas cambian de ritmo en T;
+     - un cambio en un instante anterior a otro cambio ya hecho descarta los posteriores;
+     - si el set point cambia, θi pasa al nuevo valor (aunque el admin lo hubiera subido);
+     - si la capacidad baja por debajo de los GB usados, el exceso se pierde.
+     Se pueden hacer varios cambios: cada uno se marca con una **línea discontinua morada** en
+     todas las gráficas y un evento 🔧 *Cambio de configuración* con lo que cambió. El botón
+     **↩ Deshacer último cambio** quita el último y devuelve la barra lateral a sus valores
+     anteriores. *▶ Simular* empieza de cero con la barra lateral actual y borra los cambios.
    - **Lectura del instante actual**: tiempo simulado, uso del disco (%), GB usados (recuperable /
      no recuperable) y estado del controlador (NORMAL / PENDIENTE / DISPARADA) con u y si Ansible
      se está ejecutando.
@@ -130,7 +148,6 @@ python -m sim --variabilidad 30 --semilla 2            # valores aleatorios (±3
    ◆ admin, ★ caída); al pasar el ratón se ve el mensaje.
    **Fallos**: franjas en la parte alta de la gráfica (gris = Prometheus caído, rojo = Ansible
    caído). En la lectura del instante se indica si algún bloque está caído.
-   Si se cambia un parámetro aparece un aviso hasta volver a pulsar *Simular*.
 7. **Señales del lazo**: debajo de la gráfica principal, 6 gráficas separadas en una cuadrícula
    de 2 columnas × 3 filas, con el mismo eje de tiempo y animadas con el cursor:
    - **Señal de entrada**: set point θi (%).
@@ -170,7 +187,8 @@ cada uno probado por el usuario antes de continuar:
    - 4b. Valores aleatorios (petición del usuario tras probar el PR 4) ✔
 5. Indicador estacionario/transitorio + bandas en la gráfica ✔
 6. Fallos internos (Prometheus / Ansible caídos) y administrador simulado ✔
-   - 6b. Prune siempre aleatorio y 6 gráficas de señales (petición del usuario) ← **este PR**
+   - 6b. Prune siempre aleatorio y 6 gráficas de señales (petición del usuario) ✔
+   - 6c. Cambiar la configuración en pausa y continuar (petición del usuario) ← **este PR**
 7. Eliminación del código antiguo y README final
 
 Decisiones tomadas con el usuario para el rediseño:
@@ -281,6 +299,14 @@ Detalles del modelo (`sim/engine.py`):
 - Tiempo muerto: desde la primera muestra por encima de θi hasta la bajada del disco tras el prune.
 - Perturbación "despliegue" (tipo `despliegue`): la imagen nueva se suma como no recuperable y la
   imagen anterior se mueve de no recuperable a recuperable.
+- Cambios en pausa: `SimConfig.changes` es una tupla de `ConfigChange(t_s, cfg, label)`. Desde
+  `t_s` rige `cfg` (parámetros, perturbaciones, fallos, acciones y política del admin del tramo);
+  el estado de la planta y del controlador continúa. Las perturbaciones del tramo se crean con
+  `DisturbanceProfile.to_disturbances(v, origin_min=t_s / 60)` (`Disturbance.origin_min`). Cada
+  tramo tiene su propio flujo aleatorio de perturbaciones; el prune y los retardos siguen con el
+  mismo flujo, así que lo anterior a `t_s` es idéntico. La duración total es la del último
+  cambio. Evento `cambio de configuración` en `t_s`; columna `capacity_gb` (la capacidad puede
+  cambiar).
 - Señales: columnas `error_pct` (e = medido − θi, NaN sin datos) y `disturbance_gb` (GB que
   entran por perturbaciones en cada paso, incluida la imagen nueva de cada despliegue).
 - Régimen: columna `regime` de las series (0 = estacionario, 1 = transitorio), eventos de tipo
@@ -312,6 +338,16 @@ python -m pytest
 ```
 
 ## Registro de cambios
+
+### 2026-11-28 — PR 6c: cambios en pausa
+- Con la simulación en pausa, cualquier cambio de la barra lateral se aplica automáticamente
+  desde el instante actual y la simulación continúa con la nueva configuración. Varios cambios
+  por simulación, marcados con línea discontinua y evento 🔧; botón *↩ Deshacer último cambio*.
+- Motor: `ConfigChange` y `SimConfig.changes`; `Disturbance.origin_min`; columna `capacity_gb`.
+- Todos los controles de la barra lateral tienen `key` (para detectar y deshacer cambios).
+- En t = 0 un cambio ya no muestra el aviso *pulsa Simular*: vuelve a simular directamente.
+- Pruebas del motor (pasado intacto, cambio de parámetros, periodo reiniciado) y del dashboard
+  (aplicar, acumular, deshacer, descartar posteriores, alargar duración, esperar a la pausa).
 
 ### 2026-11-28 — PR 6b: prune aleatorio y señales del lazo
 - Los GB que elimina cada prune son **siempre aleatorios** (variabilidad global ± %), también
