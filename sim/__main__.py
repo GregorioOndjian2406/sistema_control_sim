@@ -1,6 +1,6 @@
 """Ejecuta una simulación desde la línea de comandos y muestra métricas y eventos.
 
-Ejemplo:  python -m sim --horas 48 --despliegue-gb 2 --despliegue-cada 30 --prune-gb 20
+Ejemplo:  python -m sim --horas 48 --despliegue-gb 2 --despliegue-cada 30 --eficiencia 90
 """
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ def main() -> None:
     a("--umbral", type=float, default=p.threshold_pct, help="set point θi (%%)")
     a("--uso-inicial", type=float, default=p.initial_pct, help="uso inicial (%%)")
     a("--frac-rec", type=float, default=p.initial_reclaimable_frac, help="fracción recuperable inicial (0-1)")
-    a("--prune-gb", type=float, default=p.prune_gb, help="GB que elimina cada prune")
+    a("--eficiencia", type=float, default=p.prune_efficiency * 100, help="%% de lo recuperable que libera cada prune")
     a("--ignorar-min", type=float, default=p.repeat_interval_s / 60, help="min que se ignora la alerta entre prunes")
     a("--pending-min", type=float, default=p.pending_s / 60, help="periodo pending de Grafana (min)")
     a("--despliegue-gb", type=float, default=d.deploy_gb)
@@ -48,7 +48,7 @@ def main() -> None:
         threshold_pct=args.umbral,
         initial_pct=args.uso_inicial,
         initial_reclaimable_frac=args.frac_rec,
-        prune_gb=args.prune_gb,
+        prune_efficiency=args.eficiencia / 100.0,
         prune_variability=args.variabilidad / 100.0,
         repeat_interval_s=int(round(args.ignorar_min * 60)),
         pending_s=int(round(args.pending_min * 60)),

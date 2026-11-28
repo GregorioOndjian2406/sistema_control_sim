@@ -19,7 +19,7 @@ This system work with differents blocks.
     - Request Ansible: when Grafana fires, sends the command (u = 1) to
       Ansible. Delay of 30 s.
     The controller also notifies the administrator when the cleanup did not
-    bring the usage back below the threshold, or when usage reaches 95%.
+    bring the usage back below the threshold, or when usage reaches the critical level (85%).
 
 ### Admin (manual loop)
     Bidirectional link with the controller.

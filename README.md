@@ -69,7 +69,7 @@ También se puede ejecutar el motor desde la línea de comandos (sin interfaz), 
 el modelo:
 
 ```bash
-python -m sim                          # valores por defecto: 48 h, θi = 80 %, prune 20 GB
+python -m sim                          # valores por defecto: 48 h, θi = 80 %, prune 90 % de lo recuperable
 python -m sim --help                   # todos los parámetros
 python -m sim --volumen 0.05 --horas 24 --eventos 60   # BD creciendo: saturación de Ansible
 python -m sim --variabilidad 30 --semilla 2            # valores aleatorios (±30 %)
@@ -80,8 +80,9 @@ python -m sim --variabilidad 30 --semilla 2            # valores aleatorios (±3
 1. **Barra lateral**, agrupada en:
    - *Sistema*: capacidad del disco de la VM (GB) y set point θi (%).
    - *Controlador y Ansible*: periodo pending de Grafana (min), tiempo que se ignora la alerta
-     entre prunes (min) y GB que elimina `docker system prune -f` (valor medio: cada prune elimina
-     una cantidad **siempre aleatoria** en GB·(1 ± v), con v la variabilidad de *Aleatoriedad*).
+     entre prunes (min) y **eficiencia del prune** (% de los datos recuperables que libera
+     `docker system prune -f`, 90 % por defecto). Es el valor medio: en cada prune la eficiencia es
+     **siempre aleatoria** en x·(1 ± v), con tope 100 %, con v la variabilidad de *Aleatoriedad*.
    - *Perturbaciones*: una entrada por tipo (despliegues, logs, builds, volúmenes/BD, temporales).
      Cantidad 0 o periodo 0 desactiva el tipo.
    - *Estado inicial*: uso inicial (%) y parte recuperable (%).
@@ -141,7 +142,7 @@ python -m sim --variabilidad 30 --semilla 2            # valores aleatorios (±3
    eventos** hasta el instante actual.
 6. **Gráfica**: uso del disco (%) frente al tiempo (horas, o días si dura más de 3 días), dibujado
    hasta el instante actual con un cursor vertical; el eje abarca toda la simulación. La zona
-   gris es lo no recuperable y la azul clara lo recuperable; líneas en θi, 95 % y 100 %.
+   gris es lo no recuperable y la azul clara lo recuperable; líneas en θi, crítico 85 % y 100 %.
    **Bandas de régimen**: franja horizontal verde = zona estacionaria (θi ± 5) y franjas
    verticales naranjas = periodos en régimen transitorio (hasta el instante actual).
    **Marcadores** de eventos sobre la línea de uso (▲ alerta, △ repetida, ▽ ignorada, ● prune,
@@ -198,9 +199,11 @@ Decisiones tomadas con el usuario para el rediseño:
 - **Periodo pending de Grafana: 30 min por defecto, editable** (`AGENTS.md` se contradice: la
   sección *Controller* dice 2 min y la de *Transient state* 30 min; se toma 30 min, coherente con
   el tiempo muerto ≈ 31 min y la tabla de sobreimpulso).
-- **Prune de GB fijos, limitado**: cada `docker system prune -f` libera `min(X GB, V_rec)`
-  (antes: una fracción de V_rec). Por defecto X = 20 GB. Si casi todo es no recuperable, el prune
+- **Prune como fracción de lo recuperable** (PR 6d, a petición del usuario, como en la versión
+  piloto): cada `docker system prune -f` libera `eficiencia · V_rec`, 90 % por defecto (entre los
+  PR 1 y 6c fue `min(X GB, V_rec)` con X = 20 GB). Si casi todo es no recuperable, el prune
   apenas libera espacio (saturación del actuador).
+- **Nivel crítico 85 %** (PR 6d, a petición del usuario; antes 95 %), fijo.
 - **Tiempo que se ignora la alerta** = enfriamiento entre prunes automáticos (antiguo intervalo
   de repetición), en minutos, por defecto **240 min**.
 - **Perturbaciones por tipo** (`DisturbanceProfile`), cada una con su clase fija:
@@ -215,8 +218,8 @@ Decisiones tomadas con el usuario para el rediseño:
   real está a **±5 puntos porcentuales** del set point (75-85 % con θi = 80 %) y **transitorio** en
   cualquier otro caso. La banda es fija (constante `STEADY_BAND_PCT`). Esta definición sustituye a
   la de `AGENTS.md` (que empieza el transitorio al cruzar el 80 %).
-- **Escalado al admin tras 2 prunes fallidos consecutivos** (se mantiene); con uso ≥ 95 % se
-  notifica inmediatamente.
+- **Escalado al admin tras 2 prunes fallidos consecutivos** (se mantiene); con uso ≥ 85 % (crítico)
+  se notifica inmediatamente.
 - **Estado inicial editable**: uso inicial 60 % y fracción recuperable 25 % por defecto.
 - **Duración seleccionable**, por defecto **48 h**. Paso de simulación dt = 1 s (10 días se
   simulan en < 1 s).
@@ -288,10 +291,10 @@ Detalles del modelo (`sim/engine.py`):
   se mantiene durante el periodo pending (30 min), y vuelve a `NORMAL` cuando e ≤ 0. u(t) = 1 mientras la alerta está
   disparada y se ha enviado la orden (no silenciada ni bloqueada).
 - Proceso: tras el retardo de Request Ansible (30 s) y un retardo de ejecución aleatorio
-  (10 s-2 min), `V_rec ← V_rec − min(prune_gb, V_rec)`. Si Ansible está caído al empezar, no libera
+  (10 s-2 min), `V_rec ← V_rec · (1 − eficiencia)`. Si Ansible está caído al empezar, no libera
   nada. Solo hay una ejecución de Ansible a la vez.
 - Verificación: tras cada prune, si el uso sigue > θi cuenta como fallo; al llegar al número de
-  fallos configurado se notifica al admin. Con uso medido ≥ 95 % se notifica inmediatamente.
+  fallos configurado se notifica al admin. Con uso medido ≥ 85 % (crítico) se notifica inmediatamente.
 - Acciones del administrador: limpieza manual (prune a través de Request Ansible, sin el bloqueo
   anti-chattering), liberar X GB de datos no recuperables (p. ej. rotar logs o archivar la BD),
   cambiar el umbral θi y silenciar la alerta X min (sin órdenes automáticas ni notificaciones).
@@ -338,6 +341,14 @@ python -m pytest
 ```
 
 ## Registro de cambios
+
+### 2026-11-28 — PR 6d: prune como fracción y crítico al 85 %
+- El prune vuelve a liberar una **fracción de los datos recuperables** (`Params.prune_efficiency`,
+  90 % por defecto, slider *Eficiencia del prune*) en lugar de GB fijos (`prune_gb` eliminado).
+  La variabilidad se aplica a la eficiencia, con tope 100 %. CLI: `--eficiencia` (antes
+  `--prune-gb`). El evento del prune indica los GB y el % liberado.
+- **Nivel crítico 85 %** (antes 95 %): línea en la gráfica y notificación inmediata al admin.
+  También en `AGENTS.md`.
 
 ### 2026-11-28 — PR 6c: cambios en pausa
 - Con la simulación en pausa, cualquier cambio de la barra lateral se aplica automáticamente

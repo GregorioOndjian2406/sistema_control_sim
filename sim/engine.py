@@ -259,17 +259,18 @@ class _Simulator:
             self.log(t, EV_ANSIBLE_FAIL, "Ansible no disponible: 'docker system prune -f' no se ejecutó")
             freed = 0.0
         else:
-            target = self.p.prune_gb
+            eff = self.p.prune_efficiency
             v = self.p.prune_variability
             if v > 0:
-                target *= self.prune_rng.uniform(1.0 - v, 1.0 + v)
-            freed = min(target, self.v_rec)
+                eff = min(1.0, eff * self.prune_rng.uniform(1.0 - v, 1.0 + v))
+            freed = eff * self.v_rec
             self.v_rec -= freed
             self.counts["prunes"] += 1
             self.log(
                 t,
                 EV_EXEC,
-                f"docker system prune -f: liberados {freed:.2f} GB → uso {self.usage_pct:.1f} %",
+                f"docker system prune -f: liberados {freed:.2f} GB ({100 * eff:.0f} % de lo recuperable) "
+                f"→ uso {self.usage_pct:.1f} %",
             )
             if self.crossing_t is not None:
                 self.dead_times.append(t - self.crossing_t)

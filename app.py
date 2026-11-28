@@ -60,11 +60,13 @@ with st.sidebar.expander("Controlador y Ansible", expanded=True):
     ignore_min = st.number_input("Tiempo que se ignora la alerta (min)", 0, 7 * 24 * 60,
                                  P.repeat_interval_s // 60, 15, key="ignore_min",
                                  help="Tras un prune automático no se lanza otro hasta que pase este tiempo.")
-    prune_gb = st.number_input("GB que elimina docker prune", 0.0, 10000.0, P.prune_gb, 1.0, key="prune_gb",
-                               help="Valor medio: cada prune elimina un valor aleatorio entre "
-                                    "GB·(1 − v) y GB·(1 + v), con v la variabilidad de *Aleatoriedad* "
-                                    "(siempre, aunque *Valores aleatorios* esté desactivado). "
-                                    "Solo puede borrar datos recuperables.")
+    prune_eff = st.slider("Eficiencia del prune (% de lo recuperable que libera)", 0, 100,
+                          int(round(P.prune_efficiency * 100)), 5, key="prune_eff",
+                          help="Cada prune libera este % de los datos recuperables (imágenes viejas, "
+                               "contenedores parados, caché de builds); nunca los no recuperables. "
+                               "Valor medio: es aleatorio entre x·(1 − v) y x·(1 + v) (máx. 100 %), con v la "
+                               "variabilidad de *Aleatoriedad*, aunque *Perturbaciones aleatorias* esté "
+                               "desactivado.")
 
 with st.sidebar.expander("Perturbaciones (GB que entran)", expanded=True):
     st.caption("Cantidad 0 o periodo 0 = desactivada.")
@@ -158,7 +160,7 @@ try:
         threshold_pct=float(threshold),
         pending_s=int(pending_min) * 60,
         repeat_interval_s=int(ignore_min) * 60,
-        prune_gb=float(prune_gb),
+        prune_efficiency=prune_eff / 100.0,
         prune_variability=prune_v,
         initial_pct=float(initial),
         initial_reclaimable_frac=rec_pct / 100.0,
@@ -182,7 +184,7 @@ ss = st.session_state
 INITIAL_KEYS = ("initial", "rec_pct")  # el estado inicial solo tiene sentido en t = 0
 KEY_LABELS = {
     "capacity": "Capacidad (GB)", "threshold": "θi (%)", "pending_min": "Pending (min)",
-    "ignore_min": "Tiempo que se ignora la alerta (min)", "prune_gb": "GB del prune",
+    "ignore_min": "Tiempo que se ignora la alerta (min)", "prune_eff": "Eficiencia del prune (%)",
     "deploy_gb": "Despliegues (GB)", "dep_every": "Despliegues cada (min)", "logs": "Logs (GB/min)",
     "build_gb": "Builds (GB)", "build_every": "Builds cada (min)", "volume": "Volúmenes/BD (GB/min)",
     "temp_gb": "Temporales (GB)", "temp_every": "Temporales cada (min)", "initial": "Uso inicial (%)",

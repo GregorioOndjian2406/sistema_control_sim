@@ -48,7 +48,7 @@ COUNTER_HELP = {
     "Alertas disparadas": "Grafana dispara (e > 0 durante el periodo pending) o repite la orden al acabar "
                           "el tiempo que se ignora la alerta.",
     "Prunes ejecutados": "docker system prune -f ejecutado por Ansible.",
-    "Notificaciones al admin": "Tras 2 prunes fallidos seguidos o con uso ≥ 95 %.",
+    "Notificaciones al admin": "Tras 2 prunes fallidos seguidos o con uso ≥ 85 % (crítico).",
     "Alertas ignoradas": "La alerta se disparó dentro del tiempo que se ignora la alerta: no se lanza prune.",
 }
 

@@ -51,12 +51,13 @@ def test_same_seed_reproducible_different_seed_differs():
     assert not a.timeseries["usage_pct"].equals(c.timeseries["usage_pct"])
 
 
-def test_prune_gb_random_within_bounds():
+def test_prune_efficiency_random_within_bounds():
+    # Eficiencia 90 % ± 50 % → entre 45 % y 100 % (tope)
     r = simulate(_cfg(2, v=0.5, deploy_gb=3.0, deploy_every_min=20))
-    freed = r.events.loc[r.events["tipo"] == E.EV_EXEC, "mensaje"].str.extract(r"liberados ([\d.]+) GB")[0].astype(float)
-    assert len(freed) >= 3
-    assert freed.between(10 - 0.01, 30 + 0.01).all()
-    assert freed.std() > 0.5
+    eff = r.events.loc[r.events["tipo"] == E.EV_EXEC, "mensaje"].str.extract(r"\((\d+) % de lo recuperable")[0].astype(float)
+    assert len(eff) >= 3
+    assert eff.between(45, 100).all()
+    assert eff.std() > 1
 
 
 def test_streams_independent_between_disturbances():

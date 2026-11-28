@@ -50,7 +50,7 @@ def test_change_while_paused_applies_from_cursor_and_undo():
     assert at.session_state["result"].timeseries["theta_pct"].max() == 80.0
     # Un cambio en un instante anterior descarta los posteriores
     at.slider(key="cursor_min").set_value(300).run()
-    at.number_input(key="prune_gb").set_value(10.0).run()
+    at.slider(key="prune_eff").set_value(50).run()
     assert [c["t_s"] for c in at.session_state["changes"]] == [300 * 60]
 
 

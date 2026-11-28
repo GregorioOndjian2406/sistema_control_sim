@@ -105,8 +105,8 @@ def test_volume_clamped_to_capacity():
 
 
 def test_prune_only_frees_reclaimable():
-    # 42.5 GB recuperables, el prune podría eliminar 60 GB: solo libera los 42.5
-    p = replace(Params(), duration_s=3600, initial_pct=85, initial_reclaimable_frac=0.5, prune_gb=60.0)
+    # 42.5 GB recuperables y eficiencia 100 %: libera los 42.5, nada de lo no recuperable
+    p = replace(Params(), duration_s=3600, initial_pct=85, initial_reclaimable_frac=0.5, prune_efficiency=1.0)
     r = simulate(SimConfig(p, admin_policy=AdminPolicy(enabled=False)))
     end = r.timeseries.iloc[-1]
     assert r.metrics["prunes"] == 1
@@ -160,12 +160,12 @@ def test_default_pending_is_30_min():
     assert fired.iloc[0] == 30 * 60
 
 
-def test_prune_frees_fixed_gb():
-    # 42.5 GB recuperables y prune de 10 GB: libera exactamente 10 GB
-    r = simulate(quiet(duration_s=3600, initial_pct=85, initial_reclaimable_frac=0.5, prune_gb=10.0))
+def test_prune_frees_fraction_of_reclaimable():
+    # 42.5 GB recuperables y eficiencia 40 %: libera 17 GB
+    r = simulate(quiet(duration_s=3600, initial_pct=85, initial_reclaimable_frac=0.5, prune_efficiency=0.4))
     end = r.timeseries.iloc[-1]
-    assert end["rec_gb"] == pytest.approx(32.5)
-    assert end["usage_pct"] == pytest.approx(75.0)
+    assert end["rec_gb"] == pytest.approx(25.5)
+    assert end["usage_pct"] == pytest.approx(68.0)
 
 
 def test_deployment_moves_previous_image_to_reclaimable():
@@ -206,7 +206,7 @@ def test_regime_follows_usage():
 
 def test_escalates_after_two_failed_prunes():
     # Casi todo no recuperable: cada prune falla; 2.ª notificación tras el 2.º prune
-    p = replace(Params(), duration_s=12 * 3600, initial_pct=90, initial_reclaimable_frac=0.02,
+    p = replace(Params(), duration_s=12 * 3600, initial_pct=83, initial_reclaimable_frac=0.02,
                 repeat_interval_s=60 * 60)
     r = simulate(SimConfig(p, admin_policy=AdminPolicy(enabled=False)))
     execs = r.events[r.events["tipo"] == E.EV_EXEC]["t_s"]
@@ -219,7 +219,7 @@ def test_admin_raises_set_point():
     p = replace(Params(), duration_s=6 * 3600, initial_pct=97, admin_delay_min_s=600, admin_delay_max_s=600)
     pol = AdminPolicy(True, AdminActionType.RAISE_THRESHOLD, 5.0)
     r = simulate(SimConfig(p, admin_policy=pol))
-    # Uso ≥ 95 %: notificación inmediata; 10 min después el admin sube θi de 80 a 85
+    # Uso ≥ 85 % (crítico): notificación inmediata; 10 min después el admin sube θi de 80 a 85
     assert r.timeseries.loc[r.timeseries["t_s"] == 601, "theta_pct"].item() == 85
     assert count(r, E.EV_ADMIN) >= 1
 
