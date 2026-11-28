@@ -11,7 +11,7 @@ import pandas as pd
 import streamlit as st
 
 import alerts
-from charts import decimate, failure_intervals, regime_intervals, usage_figure
+from charts import decimate, failure_intervals, regime_intervals, signal_bins, signal_figures, usage_figure
 from playback import advance, in_window, slow_windows
 from sim import (
     AdminActionType,
@@ -59,7 +59,10 @@ with st.sidebar.expander("Controlador y Ansible", expanded=True):
                                  P.repeat_interval_s // 60, 15,
                                  help="Tras un prune automático no se lanza otro hasta que pase este tiempo.")
     prune_gb = st.number_input("GB que elimina docker prune", 0.0, 10000.0, P.prune_gb, 1.0,
-                               help="Como máximo; solo puede borrar datos recuperables.")
+                               help="Valor medio: cada prune elimina un valor aleatorio entre "
+                                    "GB·(1 − v) y GB·(1 + v), con v la variabilidad de *Aleatoriedad* "
+                                    "(siempre, aunque *Valores aleatorios* esté desactivado). "
+                                    "Solo puede borrar datos recuperables.")
 
 with st.sidebar.expander("Perturbaciones (GB que entran)", expanded=True):
     st.caption("Cantidad 0 o periodo 0 = desactivada.")
@@ -127,17 +130,21 @@ def new_seed() -> None:
 
 
 with st.sidebar.expander("Aleatoriedad", expanded=True):
-    random_on = st.checkbox("Valores aleatorios", value=True,
-                            help="Tamaño e intervalo de los escalones, ritmo de las rampas y GB del prune "
-                                 "varían alrededor del valor configurado. Desactivado: comportamiento exacto.")
-    variability = st.slider("Variabilidad (± %)", 0, 100, 30, 5, disabled=not random_on,
-                            help="Cada valor se elige al azar entre valor·(1 − v) y valor·(1 + v).")
+    random_on = st.checkbox("Perturbaciones aleatorias", value=True,
+                            help="Tamaño e intervalo de los escalones y ritmo de las rampas varían alrededor "
+                                 "del valor configurado. Desactivado: perturbaciones exactas. "
+                                 "Los GB del prune son siempre aleatorios.")
+    variability = st.slider("Variabilidad (± %)", 0, 100, 30, 5,
+                            help="Cada valor se elige al azar entre valor·(1 − v) y valor·(1 + v). "
+                                 "Se aplica siempre a los GB del prune y, si la casilla está activada, "
+                                 "a las perturbaciones.")
     c1, c2 = st.columns([3, 1], vertical_alignment="bottom")
     seed = c1.number_input("Semilla", 0, 99_999, 1, key="seed",
                            help="La misma semilla da la misma simulación (para comparar cambios de parámetros).")
     c2.button("🎲", on_click=new_seed, help="Nueva semilla aleatoria y volver a simular", width="stretch")
 
-v = variability / 100.0 if random_on else 0.0
+prune_v = variability / 100.0             # GB del prune: siempre aleatorios
+v = prune_v if random_on else 0.0          # perturbaciones: solo con la casilla activada
 duration_h = st.sidebar.number_input("Duración simulada (h)", 1, 30 * 24, P.duration_s // 3600, 1)
 run_clicked = st.sidebar.button("▶ Simular", type="primary", width="stretch")
 
@@ -149,7 +156,7 @@ try:
         pending_s=int(pending_min) * 60,
         repeat_interval_s=int(ignore_min) * 60,
         prune_gb=float(prune_gb),
-        prune_variability=v,
+        prune_variability=prune_v,
         initial_pct=float(initial),
         initial_reclaimable_frac=rec_pct / 100.0,
         duration_s=int(duration_h) * 3600,
@@ -174,6 +181,7 @@ if run_clicked or ss.pop("force_run", False) or "result" not in ss:
     ss["markers"] = alerts.markers(res.events, res.timeseries, cfg.params.dt_s)
     ss["transient"] = regime_intervals(res.timeseries)
     ss["failures"] = failure_intervals(res.timeseries)
+    ss["bins"] = signal_bins(res.timeseries, PLOT_POINTS)
     ss["toast_from"] = 0.0
     ss["cursor_min"], ss["playing"], ss["cursor_exact_s"] = 0, False, 0.0
 
@@ -288,6 +296,12 @@ def player() -> None:
     st.plotly_chart(usage_figure(drawn, cfg_run.params, cursor_s, ss["markers"], ss["transient"],
                                  ss["failures"]), width="stretch",
                     key="usage_chart")
+
+    st.subheader("Señales del lazo")
+    sig = signal_figures(drawn, ss["bins"], cfg_run.params, cursor_s)
+    for row_figs in (sig[0:2], sig[2:4], sig[4:6]):
+        for col, fig in zip(st.columns(2), row_figs):
+            col.plotly_chart(fig, width="stretch", key=f"signal_{fig.layout.uirevision}")
 
     st.subheader("Últimos eventos")
     rec = alerts.recent(res.events, cursor_s)

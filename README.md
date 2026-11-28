@@ -80,7 +80,8 @@ python -m sim --variabilidad 30 --semilla 2            # valores aleatorios (±3
 1. **Barra lateral**, agrupada en:
    - *Sistema*: capacidad del disco de la VM (GB) y set point θi (%).
    - *Controlador y Ansible*: periodo pending de Grafana (min), tiempo que se ignora la alerta
-     entre prunes (min) y GB que elimina `docker system prune -f`.
+     entre prunes (min) y GB que elimina `docker system prune -f` (valor medio: cada prune elimina
+     una cantidad **siempre aleatoria** en GB·(1 ± v), con v la variabilidad de *Aleatoriedad*).
    - *Perturbaciones*: una entrada por tipo (despliegues, logs, builds, volúmenes/BD, temporales).
      Cantidad 0 o periodo 0 desactiva el tipo.
    - *Estado inicial*: uso inicial (%) y parte recuperable (%).
@@ -91,9 +92,10 @@ python -m sim --variabilidad 30 --semilla 2            # valores aleatorios (±3
      notificación — liberar X GB no recuperables (20 GB), ordenar una limpieza manual, subir el set
      point X puntos (5) o silenciar las alertas X min (120) — y retardo de respuesta mín/máx
      (15-60 min, aleatorio según la semilla).
-   - *Aleatoriedad*: casilla **Valores aleatorios** (activada por defecto), **Variabilidad (± %)**
-     (30 % por defecto) y **semilla** con botón **🎲** (nueva semilla y vuelve a simular). La misma
-     semilla da siempre la misma simulación. Desactivada la casilla, el comportamiento es exacto.
+   - *Aleatoriedad*: casilla **Perturbaciones aleatorias** (activada por defecto), **Variabilidad
+     (± %)** (30 % por defecto) y **semilla** con botón **🎲** (nueva semilla y vuelve a simular). La
+     misma semilla da siempre la misma simulación. La variabilidad se aplica **siempre** a los GB
+     del prune; a las perturbaciones solo con la casilla activada (desactivada, son exactas).
    - *Duración simulada* (h) y botón **▶ Simular**.
 2. **Reproducción**: tras pulsar *Simular* la simulación queda en pausa en t = 0.
    - **▶ Reproducir / ⏸ Pausa**, **⏮ Reiniciar** y **velocidad** en tiempo simulado por segundo
@@ -129,6 +131,15 @@ python -m sim --variabilidad 30 --semilla 2            # valores aleatorios (±3
    **Fallos**: franjas en la parte alta de la gráfica (gris = Prometheus caído, rojo = Ansible
    caído). En la lectura del instante se indica si algún bloque está caído.
    Si se cambia un parámetro aparece un aviso hasta volver a pulsar *Simular*.
+7. **Señales del lazo**: debajo de la gráfica principal, 6 gráficas separadas en una cuadrícula
+   de 2 columnas × 3 filas, con el mismo eje de tiempo y animadas con el cursor:
+   - **Señal de entrada**: set point θi (%).
+   - **Señal de salida**: uso real del disco (%).
+   - **Perturbaciones**: ritmo total de GB que entran (GB/min, media por intervalo de ≈ 1/1000
+     de la simulación); las rampas se ven planas y los despliegues/builds como picos.
+   - **Señal de error**: e = f − θi (puntos), con una línea en e = 0.
+   - **Señal medida**: f, lo que lee Prometheus (%); hueco mientras Prometheus está caído.
+   - **Salida del controlador**: u (0/1).
 
 ## Escenarios
 
@@ -158,7 +169,8 @@ cada uno probado por el usuario antes de continuar:
 4. Contador de alertas y notificaciones ✔
    - 4b. Valores aleatorios (petición del usuario tras probar el PR 4) ✔
 5. Indicador estacionario/transitorio + bandas en la gráfica ✔
-6. Fallos internos (Prometheus / Ansible caídos) y administrador simulado ← **este PR**
+6. Fallos internos (Prometheus / Ansible caídos) y administrador simulado ✔
+   - 6b. Prune siempre aleatorio y 6 gráficas de señales (petición del usuario) ← **este PR**
 7. Eliminación del código antiguo y README final
 
 Decisiones tomadas con el usuario para el rediseño:
@@ -269,6 +281,8 @@ Detalles del modelo (`sim/engine.py`):
 - Tiempo muerto: desde la primera muestra por encima de θi hasta la bajada del disco tras el prune.
 - Perturbación "despliegue" (tipo `despliegue`): la imagen nueva se suma como no recuperable y la
   imagen anterior se mueve de no recuperable a recuperable.
+- Señales: columnas `error_pct` (e = medido − θi, NaN sin datos) y `disturbance_gb` (GB que
+  entran por perturbaciones en cada paso, incluida la imagen nueva de cada despliegue).
 - Régimen: columna `regime` de las series (0 = estacionario, 1 = transitorio), eventos de tipo
   `régimen` en cada cambio y métricas `time_steady_s` / `time_transient_s`.
 
@@ -276,7 +290,7 @@ Detalles del modelo (`sim/engine.py`):
 
 ```
 app.py              Dashboard Streamlit
-charts.py           Gráfica Plotly de uso del disco
+charts.py           Gráficas Plotly: uso del disco y las 6 señales del lazo
 playback.py         Lógica de la reproducción animada (cámara lenta)
 alerts.py           Contadores, notificaciones y marcadores de eventos
 sim/
@@ -298,6 +312,17 @@ python -m pytest
 ```
 
 ## Registro de cambios
+
+### 2026-11-28 — PR 6b: prune aleatorio y señales del lazo
+- Los GB que elimina cada prune son **siempre aleatorios** (variabilidad global ± %), también
+  con la casilla de aleatoriedad desactivada; la casilla pasa a llamarse *Perturbaciones
+  aleatorias* y solo afecta a las perturbaciones.
+- 6 gráficas nuevas debajo de la principal (entrada, salida, perturbaciones, error, medida y
+  salida del controlador), cuadrícula 2 × 3. `charts.signal_bins` agrupa en intervalos regulares
+  las señales impulsivas (perturbación, u) para no perder escalones ni pulsos al dibujar;
+  `charts.signal_figures` construye las 6 figuras.
+- Motor: columnas `error_pct` y `disturbance_gb`.
+- Pruebas de las columnas, del agrupado, del corte en el cursor y del dashboard.
 
 ### 2026-11-27 — Renombrado: «Perturbaciones internas»
 - La sección de la barra lateral *Fallos internos* pasa a llamarse *Perturbaciones internas*

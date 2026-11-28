@@ -165,3 +165,75 @@ def usage_figure(ts: pd.DataFrame, p: Params, cursor_s: float | None = None,
         legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0),
     )
     return fig
+
+
+def signal_bins(ts: pd.DataFrame, max_points: int = 1000) -> pd.DataFrame:
+    """Series en intervalos regulares para las señales impulsivas (perturbación y u).
+
+    `decimate` conserva los extremos del uso, pero perdería los escalones de las perturbaciones
+    y los pulsos cortos de u. Aquí cada intervalo da el ritmo medio de entrada (GB/min) y el
+    máximo de u, así ningún escalón ni orden se pierde al dibujar.
+    """
+    n = len(ts)
+    w = max(1, -(-n // max_points))  # pasos por intervalo (redondeo hacia arriba)
+    t = ts["t_s"].to_numpy(dtype=float)
+    dt = t[1] - t[0] if n > 1 else 1.0
+    starts = np.arange(0, n, w)
+    lens = np.diff(np.r_[starts, n])
+    gb = np.add.reduceat(ts["disturbance_gb"].to_numpy(dtype=float), starts)
+    u = np.maximum.reduceat(ts["u"].to_numpy(), starts)
+    return pd.DataFrame({"t_s": t[starts], "dist_gb_min": gb / (lens * dt) * 60.0, "u": u})
+
+
+C_DIST = "#8a5cc2"
+C_MEASURED = "#1baf7a"
+C_ERROR = "#d03b3b"
+C_U = "#52514e"
+
+# (columna, origen, título, unidad del eje Y, color, forma de la línea)
+SIGNALS = (
+    ("theta_pct", "ts", "Señal de entrada · set point θi", "%", C_THETA, "hv"),
+    ("usage_pct", "ts", "Señal de salida · uso real del disco", "%", C_USAGE, "linear"),
+    ("dist_gb_min", "bins", "Perturbaciones · GB que entran", "GB/min", C_DIST, "hv"),
+    ("error_pct", "ts", "Señal de error · e = f − θi", "puntos", C_ERROR, "linear"),
+    ("measured_pct", "ts", "Señal medida · f (Prometheus)", "%", C_MEASURED, "linear"),
+    ("u", "bins", "Salida del controlador · u", "u", C_U, "hv"),
+)
+
+
+def signal_figures(ts: pd.DataFrame, bins: pd.DataFrame, p: Params,
+                   cursor_s: float | None = None) -> list[go.Figure]:
+    """Las 6 gráficas de señales del lazo, una figura cada una, en el orden de `SIGNALS`.
+
+    `ts` son las series reducidas (`decimate`) y `bins` las de `signal_bins`. Se dibujan hasta
+    `cursor_s` con el eje X fijo a toda la simulación, como `usage_figure`. Las señales medida y
+    de error quedan con huecos mientras Prometheus está caído (sin datos).
+    """
+    div, unit = time_axis(p.duration_s)
+    if cursor_s is not None:
+        ts = ts[ts["t_s"] <= cursor_s]
+        bins = bins[bins["t_s"] <= cursor_s]
+    figs = []
+    for col, src, title, yunit, color, shape in SIGNALS:
+        d = ts if src == "ts" else bins
+        fmt = "%{y:.0f}" if col == "u" else "%{y:.3f}" if col == "dist_gb_min" else "%{y:.1f}"
+        fig = go.Figure(go.Scatter(
+            x=d["t_s"] / div, y=d[col], mode="lines", line=dict(color=color, width=2, shape=shape),
+            connectgaps=False, hovertemplate=f"{fmt} {yunit}<extra></extra>",
+        ))
+        if col == "error_pct":
+            fig.add_hline(y=0, line=dict(color=C_FULL, width=1, dash="dot"))
+        if col == "u":
+            fig.update_yaxes(range=[-0.1, 1.15], tickvals=[0, 1])
+        elif col in ("theta_pct", "usage_pct", "measured_pct"):
+            fig.update_yaxes(range=[0, 105])
+        else:
+            fig.update_yaxes(rangemode="tozero" if col == "dist_gb_min" else "normal")
+        if cursor_s is not None:
+            fig.add_vline(x=cursor_s / div, line=dict(color=C_FULL, width=1))
+        fig.update_yaxes(title_text=yunit, gridcolor=C_GRID)
+        fig.update_xaxes(title_text=f"Tiempo ({unit})", gridcolor=C_GRID, range=[0, p.duration_s / div])
+        fig.update_layout(title=dict(text=title, font=dict(size=14)), height=260, showlegend=False,
+                          uirevision=col, hovermode="x unified", margin=dict(l=60, r=20, t=40, b=45))
+        figs.append(fig)
+    return figs

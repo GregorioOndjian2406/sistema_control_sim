@@ -398,6 +398,7 @@ class _Simulator:
         theta = np.empty(n)
         ansible_running = np.zeros(n, dtype=np.int8)
         regime = np.empty(n, dtype=np.int8)
+        disturbance_gb = self.d_rec + self.d_nonrec + self.d_deploy  # GB que entran en cada paso
 
         for i in range(n):
             t = float(t_arr[i])
@@ -439,6 +440,8 @@ class _Simulator:
                 "u": u,
                 "state": state,
                 "theta_pct": theta,
+                "error_pct": measured - theta,
+                "disturbance_gb": disturbance_gb,
                 "ansible_running": ansible_running,
                 "regime": regime,
                 "prom_up": self.prom_up.astype(np.int8),

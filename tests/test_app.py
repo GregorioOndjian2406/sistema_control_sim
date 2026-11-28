@@ -98,10 +98,19 @@ def test_random_toggle_and_dice():
     # 🎲: nueva semilla y se vuelve a simular sin pulsar Simular
     next(b for b in at.button if b.label == "🎲").click().run()
     assert at.session_state["cfg_run"].seed == at.session_state["seed"]
-    # Desactivar: comportamiento exacto
-    next(c for c in at.checkbox if c.label == "Valores aleatorios").uncheck().run()
+    # Desactivar: perturbaciones exactas, pero los GB del prune siguen siendo aleatorios
+    next(c for c in at.checkbox if c.label == "Perturbaciones aleatorias").uncheck().run()
     next(b for b in at.button if "Simular" in b.label).click().run()
-    assert at.session_state["cfg_run"].params.prune_variability == 0
+    cfg = at.session_state["cfg_run"]
+    assert cfg.params.prune_variability == pytest.approx(0.3)
+    assert all(d.variability == 0 for d in cfg.disturbances)
+
+
+def test_signal_charts_rendered():
+    at = AppTest.from_file(APP, default_timeout=60).run()
+    assert not at.exception
+    assert any(s.value == "Señales del lazo" for s in at.subheader)
+    assert len(at.get("plotly_chart")) == 7  # uso + 6 señales
 
 
 def test_regime_banner():
