@@ -55,7 +55,7 @@ def test_short_spike_no_actuation():
 
 
 def test_burst_single_prune_no_outage():
-    r = run("burst")
+    r = run("frequent")
     assert r.metrics["prunes"] >= 1
     assert r.metrics["outages"] == 0
     assert r.metrics["max_usage_pct"] > 80
@@ -288,3 +288,16 @@ def test_change_keeps_past_and_switches_params():
     assert ((b.events["tipo"] == EV_CHANGE) & (b.events["t_s"] == t)).sum() == 1
     # Primer escalón del nuevo tramo en t + periodo (sin despliegues: solo rampas desde t)
     assert b.timeseries["disturbance_gb"].iloc[i:].min() > 0
+
+
+def test_temp_files_deleted_after_lifetime():
+    prof = DisturbanceProfile(deploy_gb=0.0, logs_gb_per_min=0.0, temp_gb=3.0, temp_every_min=100.0,
+                              temp_life_min=2.0)
+    p = replace(Params(), duration_s=4 * 3600, initial_pct=50)
+    ts = simulate(SimConfig(p, prof.to_disturbances(), admin_policy=AdminPolicy(enabled=False))).timeseries
+    assert ts["nonrec_gb"].iloc[100 * 60 + 30] == pytest.approx(ts["nonrec_gb"].iloc[0] + 3.0)
+    assert ts["nonrec_gb"].iloc[102 * 60 + 30] == pytest.approx(ts["nonrec_gb"].iloc[0])  # borrados
+    # Sin vida (0 = nunca) se quedan
+    ts0 = simulate(SimConfig(p, replace(prof, temp_life_min=0.0).to_disturbances(),
+                             admin_policy=AdminPolicy(enabled=False))).timeseries
+    assert ts0["nonrec_gb"].iloc[-1] == pytest.approx(ts0["nonrec_gb"].iloc[0] + 6.0)

@@ -198,3 +198,27 @@ def test_failures_and_admin_controls():
     at.selectbox(key="admin_action").set_value("Subir el set point").run()
     next(b for b in at.button if "Simular" in b.label).click().run()
     assert at.session_state["cfg_run"].admin_policy.value == 5.0
+
+
+def test_scenario_presets_fill_sidebar_and_restart():
+    from sim import SCENARIOS
+
+    at = AppTest.from_file(APP, default_timeout=60).run()
+    at.slider(key="cursor_min").set_value(300).run()
+    for sc in SCENARIOS.values():
+        at.selectbox(key="scenario").set_value(sc.name).run()
+        assert not at.exception
+        cfg = at.session_state["cfg_run"]
+        assert at.session_state["changes"] == [] and at.session_state["cursor_min"] == 0  # empieza de cero
+        assert cfg.params.duration_s == sc.duration_h * 3600
+        assert cfg.params.initial_pct == sc.initial_pct
+        assert cfg.failures == sc.failures
+        assert cfg.admin_policy == sc.admin_policy
+        assert at.session_state["deploy_gb"] == sc.profile.deploy_gb
+        assert any(sc.description[:30] in i.value for i in at.info)
+    # El escenario 2 no dispara nunca: los temporales se borran antes del periodo pending
+    at.selectbox(key="scenario").set_value(SCENARIOS["spike"].name).run()
+    assert at.session_state["result"].metrics["prunes"] == 0
+    # Cambiar un valor después marca el escenario como modificado
+    at.number_input(key="capacity").set_value(200.0).run()
+    assert any("Has cambiado" in i.value for i in at.info)

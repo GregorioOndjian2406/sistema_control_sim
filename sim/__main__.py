@@ -38,6 +38,7 @@ def main() -> None:
     a("--volumen", type=float, default=d.volume_gb_per_min, help="GB/min")
     a("--temp-gb", type=float, default=d.temp_gb)
     a("--temp-cada", type=float, default=d.temp_every_min, help="min")
+    a("--temp-vida", type=float, default=d.temp_life_min, help="min hasta que se borra cada temporal (0 = nunca)")
     a("--variabilidad", type=float, default=0.0, help="aleatoriedad ±%% de perturbaciones y prune (0 = exacto)")
     a("--semilla", type=int, default=1)
     a("--eventos", type=int, default=40, help="nº máximo de eventos a mostrar (0 = ninguno)")
@@ -56,7 +57,7 @@ def main() -> None:
     )
     prof = DisturbanceProfile(
         args.despliegue_gb, args.despliegue_cada, args.logs, args.build_gb, args.build_cada,
-        args.volumen, args.temp_gb, args.temp_cada,
+        args.volumen, args.temp_gb, args.temp_cada, args.temp_vida,
     )
     res = simulate(SimConfig(params, prof.to_disturbances(args.variabilidad / 100.0), admin_policy=AdminPolicy(enabled=False),
                              seed=args.semilla))

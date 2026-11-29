@@ -73,10 +73,18 @@ python -m sim                          # valores por defecto: 48 h, θi = 80 %, 
 python -m sim --help                   # todos los parámetros
 python -m sim --volumen 0.05 --horas 24 --eventos 60   # BD creciendo: saturación de Ansible
 python -m sim --variabilidad 30 --semilla 2            # valores aleatorios (±30 %)
+python -m sim --uso-inicial 78 --despliegue-gb 0 --logs 0 --temp-gb 3 --temp-cada 100 --temp-vida 2 --horas 6
+                                       # escenario 2: picos de temporales más cortos que el pending
 ```
 
 ## Uso del dashboard
 
+0. **Escenario predefinido** (encima de la gráfica): desplegable con *Personalizado* y los 7
+   escenarios de la sección [Escenarios](#escenarios). Al elegir uno se cargan sus valores en la
+   barra lateral (lo que el escenario no fija vuelve al valor por defecto) y se simula desde t = 0;
+   al lado aparece su descripción. Después se puede cambiar cualquier valor (también en pausa) y
+   la descripción indica *Has cambiado valores del escenario*. La sección *Aleatoriedad* (casilla,
+   variabilidad y semilla) no la cambia ningún escenario. *Personalizado* no cambia nada.
 1. **Barra lateral**, agrupada en:
    - *Sistema*: capacidad del disco de la VM (GB) y set point θi (%).
    - *Controlador y Ansible*: periodo pending de Grafana (min), tiempo que se ignora la alerta
@@ -84,7 +92,8 @@ python -m sim --variabilidad 30 --semilla 2            # valores aleatorios (±3
      `docker system prune -f`, 90 % por defecto). Es el valor medio: en cada prune la eficiencia es
      **siempre aleatoria** en x·(1 ± v), con tope 100 %, con v la variabilidad de *Aleatoriedad*.
    - *Perturbaciones*: una entrada por tipo (despliegues, logs, builds, volúmenes/BD, temporales).
-     Cantidad 0 o periodo 0 desactiva el tipo.
+     Cantidad 0 o periodo 0 desactiva el tipo. Los temporales tienen además **se borran a los
+     (min)**: cada escalón desaparece solo ese tiempo después (0 = nunca, por defecto).
    - *Estado inicial*: uso inicial (%) y parte recuperable (%).
    - *Perturbaciones internas*: casillas **Prometheus caído** y **Ansible caído**, cada una con minuto de
      inicio y fin. Prometheus caído = lazo abierto (estado SIN DATOS, alerta *No data* al admin);
@@ -161,18 +170,38 @@ python -m sim --variabilidad 30 --semilla 2            # valores aleatorios (±3
 
 ## Escenarios
 
-> Los escenarios ya no aparecen en el dashboard; el módulo `sim/scenarios.py` se mantiene de
-> momento porque lo usan las pruebas y se revisará en el PR 7.
+Cada escenario es una **configuración de partida** de la barra lateral (estado inicial,
+perturbaciones, fallos, administrador y duración) que provoca un comportamiento distinto del lazo.
+Se cargan desde el desplegable *Escenario predefinido* y están definidos en `sim/scenarios.py`.
+Lo que no se indica en la tabla queda en su valor por defecto (θi = 80 %, 100 GB, pending 30 min,
+alerta ignorada 240 min, prune 90 % de lo recuperable, admin libera 20 GB tras 15-60 min).
 
-| # | Escenario | Qué muestra |
-|---|-----------|-------------|
-| 1 | Operación normal | Despliegues de 2 GB cada 30 min + logs: diente de sierra acotado. |
-| 2 | Pico momentáneo < periodo pending | +3 GB temporales durante 90 s: el temporizador evita actuar. |
-| 3 | Ráfaga de despliegues | 10 × 2 GB en 10 min: uso máximo durante el tiempo muerto. |
-| 4 | Saturación de Ansible | BD creciendo: prunes casi inútiles, anti-chattering y escalado; el admin libera 20 GB. |
-| 5 | Crecimiento muy rápido | 6 GB/min: se alcanzan el 95 % y el 100 %. |
-| 6 | Medición caída | Prometheus caído 60-360 min: lazo abierto, alerta *No data*, caída del servicio. |
-| 7 | Ansible caído | El controlador dispara sin efecto y escala; el admin libera espacio. |
+Los resultados son los de la semilla 1 con la aleatoriedad por defecto (±30 %); con otra semilla
+cambian un poco, pero el comportamiento es el mismo.
+
+| # | Escenario | Configuración de partida | Qué pasa | Resultado |
+|---|-----------|--------------------------|----------|-----------|
+| 1 | Operación normal | 60 % (25 % recuperable); despliegues 2 GB / 30 min; logs 0.005 GB/min; 24 h | Sube despacio, cruza el 80 %, espera el tiempo muerto (≈ 31 min) y el prune baja el uso de golpe | Diente de sierra acotado: pico ≈ 82-84 %, 3 prunes, sin avisos al admin |
+| 2 | Pico momentáneo < periodo pending | 78 %; sin despliegues ni logs; temporales 3 GB / 100 min que **se borran a los 2 min**; 6 h | El uso pasa del 80 % solo 2 min: Grafana pasa a PENDIENTE y vuelve a NORMAL | 0 alertas, 0 prunes: el temporizador filtra el ruido |
+| 3 | Despliegues frecuentes | 72 %; despliegues 3 GB / 10 min (0.3 GB/min); 6 h | Durante el tiempo muerto el uso sigue creciendo: `pico ≈ 80 % + ritmo × tiempo muerto` | Pico ≈ 92 %, por encima del crítico (85 %): aviso inmediato al admin; 2 prunes, sin caída |
+| 4 | Saturación de Ansible | 72 % (**10 % recuperable**); BD 0.03 GB/min (no recuperable); despliegues 1 GB / 120 min; 24 h | El prune casi no libera nada y el error sigue positivo; el tiempo ignorado evita el chattering; tras 2 prunes fallidos se escala | 4-5 alertas, 2 avisos; solo el admin (libera 20 GB) recupera el control |
+| 5 | Crecimiento muy rápido | 60 %; builds 6 GB / 1 min; sin despliegues ni logs; 2 h | El margen se agota en minutos, mucho antes de que acabe el tiempo muerto | Disco lleno (100 %) ≈ 1.5 h en total; el prune libera espacio pero se vuelve a llenar |
+| 6 | Elemento de medición caído | 70 %; despliegues 2 GB / 20 min; logs; **Prometheus caído 60-360 min**; admin inactivo; 8 h | Lazo abierto: SIN DATOS, u = 0, alerta *No data* al admin, que no actúa | Disco lleno ≈ 1.5 h; al volver Prometheus el controlador actúa |
+| 7 | Ansible caído | Como el 6, pero **Ansible caído toda la simulación**; admin libera 15 GB | Grafana dispara bien, pero no se libera nada | 3 alertas, 0 prunes, 3 avisos; el admin mantiene el uso ≈ 90 % sin caída |
+
+En resumen, lo que decide cada escenario:
+
+| Ajuste de partida | Escenario |
+|---|---|
+| Crecimiento lento y bastante dato recuperable | 1: diente de sierra estable |
+| Perturbación más corta que el periodo pending | 2: no hace falta actuar |
+| Ritmo de crecimiento × tiempo muerto > margen hasta el 80 % | 3 (sobreimpulso) o 5 (disco lleno) |
+| Casi todo no recuperable | 4: saturación, hace falta el admin |
+| Un bloque del lazo caído | 6 (lazo abierto) o 7 (actuador sin efecto) |
+
+Los dos valores que más influyen son el **ritmo de crecimiento** (comparado con el tiempo muerto
+de ≈ 31 min), que decide cuánto se pasa el uso del 80 %, y la **parte recuperable** (comparada con
+el crecimiento no recuperable), que decide si el prune puede corregir.
 
 ## Modelo y decisiones de diseño
 
@@ -189,13 +218,15 @@ cada uno probado por el usuario antes de continuar:
 5. Indicador estacionario/transitorio + bandas en la gráfica ✔
 6. Fallos internos (Prometheus / Ansible caídos) y administrador simulado ✔
    - 6b. Prune siempre aleatorio y 6 gráficas de señales (petición del usuario) ✔
-   - 6c. Cambiar la configuración en pausa y continuar (petición del usuario) ← **este PR**
+   - 6c. Cambiar la configuración en pausa y continuar (petición del usuario) ✔
+   - 6d. Prune como fracción de lo recuperable y crítico al 85 % ✔
+   - 6e. Escenarios predefinidos en el dashboard (petición del usuario) ← **este PR**
 7. Eliminación del código antiguo y README final
 
 Decisiones tomadas con el usuario para el rediseño:
 
 - **Reconstruir simple reutilizando el motor** `sim/`; se eliminará la interfaz extra (tablas,
-  parámetros avanzados, escenarios).
+  parámetros avanzados, escenarios). Los escenarios volvieron en el PR 6e como configuraciones de la barra lateral.
 - **Periodo pending de Grafana: 30 min por defecto, editable** (`AGENTS.md` se contradice: la
   sección *Controller* dice 2 min y la de *Transient state* 30 min; se toma 30 min, coherente con
   el tiempo muerto ≈ 31 min y la tabla de sobreimpulso).
@@ -260,7 +291,16 @@ Decisiones tomadas con el usuario para el rediseño:
   set point X puntos, silenciar X min). Nueva acción `RAISE_THRESHOLD` (sube θi en lugar de fijar
   un valor absoluto). Eventos nuevos en notificaciones/marcadores: 📵 sin datos, 📶 Prometheus
   recuperado, 🛠️ acción del admin.
-- **Flujo de trabajo**: una rama por entrega desde `tst`, publicada en `origin`; el usuario abre
+- **Escenarios predefinidos (PR 6e)**, a petición del usuario: desplegable **encima de la
+  gráfica** que **rellena la barra lateral** con la configuración del escenario (el resto vuelve a
+  los valores por defecto, salvo *Aleatoriedad*) y simula desde t = 0; después se puede ajustar
+  cualquier valor. Como la barra lateral solo tiene perturbaciones periódicas, los escenarios con
+  eventos puntuales se **adaptaron**: el 2 usa temporales que se borran solos (nuevo campo
+  *se borran a los (min)*, `DisturbanceProfile.temp_life_min` / `Disturbance.lifetime_min`), el 3
+  pasa de «ráfaga de 10 despliegues» a **despliegues frecuentes** (3 GB / 10 min, fila 0.3 GB/min
+  de la tabla de sobreimpulso de `AGENTS.md`) y el 5 usa builds de 6 GB cada minuto. Los
+  escenarios 1, 2, 3 y 5 usan el admin por defecto del dashboard (liberar 20 GB).
+- **Flujo de trabajo**: las ramas salen de `main` desde el PR 6e (antes de `tst`), publicada en `origin`; el usuario abre
   el PR, lo prueba y lo fusiona antes de la siguiente.
 
 ### Decisiones de la versión piloto
@@ -327,7 +367,7 @@ sim/
   models.py         Perturbaciones, fallos y acciones del administrador
   engine.py         Motor de simulación (simulate(SimConfig) -> SimResult)
   __main__.py       Ejecución por línea de comandos (python -m sim)
-  scenarios.py      Escenarios predefinidos 1-7
+  scenarios.py      Escenarios predefinidos 1-7 (configuraciones de la barra lateral)
 tests/              Pruebas (pytest)
 requirements.txt    Dependencias de ejecución
 requirements-dev.txt Dependencias de desarrollo
@@ -341,6 +381,16 @@ python -m pytest
 ```
 
 ## Registro de cambios
+
+### 2026-11-29 — PR 6e: escenarios predefinidos
+- Desplegable *Escenario predefinido* encima de la gráfica: carga uno de los 7 escenarios en la
+  barra lateral y simula desde t = 0; descripción al lado y aviso si se cambian sus valores.
+- `sim/scenarios.py` reescrito: cada escenario es un `DisturbanceProfile` + estado inicial,
+  fallos, administrador y duración (h). Escenario 3 → *Despliegues frecuentes*; 2 y 5 adaptados.
+- Temporales con vida: `DisturbanceProfile.temp_life_min` / `Disturbance.lifetime_min`, campo
+  *Temporales: se borran a los (min)* y CLI `--temp-vida`.
+- README: sección *Escenarios* con la configuración de partida, qué pasa y el resultado de cada uno.
+- Pruebas: vida de los temporales y carga de los escenarios en el dashboard.
 
 ### 2026-11-28 — PR 6d: prune como fracción y crítico al 85 %
 - El prune vuelve a liberar una **fracción de los datos recuperables** (`Params.prune_efficiency`,

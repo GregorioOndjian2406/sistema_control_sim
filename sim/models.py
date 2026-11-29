@@ -36,7 +36,8 @@ class Disturbance:
 
     - STEP: suma `amount` GB en `start_min`. Si `every_min` > 0 se repite cada
       `every_min` minutos mientras t < `end_min`. `amount` puede ser negativo
-      (p. ej. borrado de ficheros temporales).
+      (p. ej. borrado de ficheros temporales). Si `lifetime_min` > 0, cada escalón se borra
+      (se resta lo mismo) `lifetime_min` minutos después: ficheros temporales.
     - RAMP: suma `amount` GB/min de forma continua entre `start_min` y `end_min`.
     - DEPLOY: como STEP, pero cada escalón es una imagen nueva de `amount` GB que pasa a
       estar en uso (no recuperable) y la imagen anterior pasa a recuperable (la mueve el
@@ -59,6 +60,7 @@ class Disturbance:
     label: str = ""
     variability: float = 0.0
     origin_min: float = 0.0
+    lifetime_min: float = 0.0
 
     def add_to(self, d_rec: np.ndarray, d_nonrec: np.ndarray, d_deploy: np.ndarray, dt_s: int,
                rng: np.random.Generator | None = None) -> None:
@@ -81,7 +83,11 @@ class Disturbance:
                 if i >= n or (self.every_min > 0 and t >= end_s):
                     break
                 if i >= 0:
-                    target[i] += jitter(self.amount)
+                    amount = jitter(self.amount)
+                    target[i] += amount
+                    j = i + int(round(self.lifetime_min * 60 / dt_s))
+                    if self.kind == DistKind.STEP and self.lifetime_min > 0 and j < n:
+                        target[j] -= amount  # los temporales se borran al acabar su vida
                 if self.every_min <= 0:
                     break
                 t += max(float(dt_s), jitter(self.every_min * 60))
@@ -106,7 +112,8 @@ class DisturbanceProfile:
     - Logs sin rotación: rampa, no recuperable.
     - Builds de imágenes: escalones, recuperables.
     - Crecimiento de volúmenes/BD: rampa, no recuperable (satura Ansible).
-    - Ficheros temporales en contenedores: escalones, no recuperables.
+    - Ficheros temporales en contenedores: escalones, no recuperables; si `temp_life_min` > 0
+      cada escalón se borra solo ese tiempo después (0 = nunca).
 
     Los escalones se producen cada `*_every_min` minutos empezando en t = `*_every_min`.
     Un tipo queda desactivado si su cantidad o su periodo es 0.
@@ -120,6 +127,7 @@ class DisturbanceProfile:
     volume_gb_per_min: float = 0.0
     temp_gb: float = 0.0
     temp_every_min: float = 60.0
+    temp_life_min: float = 0.0
 
     def to_disturbances(self, variability: float = 0.0, origin_min: float = 0.0) -> tuple[Disturbance, ...]:
         """Perturbaciones activas; `variability` (0-1) las hace aleatorias (ver `Disturbance`).
@@ -129,10 +137,10 @@ class DisturbanceProfile:
         out: list[Disturbance] = []
         v = variability
 
-        def step(kind: DistKind, gb: float, every: float, rec: bool, label: str) -> None:
+        def step(kind: DistKind, gb: float, every: float, rec: bool, label: str, life: float = 0.0) -> None:
             if gb > 0 and every > 0:
                 out.append(Disturbance(kind, every, gb, rec, every_min=every, label=label, variability=v,
-                                       origin_min=origin_min))
+                                       origin_min=origin_min, lifetime_min=life))
 
         def ramp(rate: float, label: str) -> None:
             if rate > 0:
@@ -143,7 +151,7 @@ class DisturbanceProfile:
         ramp(self.logs_gb_per_min, "Logs sin rotación")
         step(DistKind.STEP, self.build_gb, self.build_every_min, True, "Builds de imágenes")
         ramp(self.volume_gb_per_min, "Crecimiento de volúmenes/BD")
-        step(DistKind.STEP, self.temp_gb, self.temp_every_min, False, "Ficheros temporales")
+        step(DistKind.STEP, self.temp_gb, self.temp_every_min, False, "Ficheros temporales", self.temp_life_min)
         return tuple(out)
 
 

@@ -21,7 +21,9 @@ from sim import (
     DisturbanceProfile,
     Failure,
     Params,
+    SCENARIOS,
     Regime,
+    Scenario,
     SimConfig,
     State,
     simulate,
@@ -84,6 +86,9 @@ with st.sidebar.expander("Perturbaciones (GB que entran)", expanded=True):
     c1, c2 = st.columns(2)
     temp_gb = c1.number_input("Temporales (GB, no recup.)", 0.0, 1000.0, D.temp_gb, 0.5, key="temp_gb")
     temp_every = c2.number_input("cada (min)", 0.0, 10080.0, D.temp_every_min, 5.0, key="temp_every")
+    temp_life = st.number_input("Temporales: se borran a los (min)", 0.0, 10080.0, D.temp_life_min, 1.0,
+                                key="temp_life", help="Cada escalón de temporales desaparece solo este tiempo "
+                                                      "después. 0 = nunca se borran.")
 
 with st.sidebar.expander("Estado inicial", expanded=False):
     initial = st.slider("Uso inicial (%)", 0.0, 100.0, P.initial_pct, 0.5, key="initial")
@@ -173,7 +178,8 @@ except ValueError as exc:
     st.error(f"Parámetros no válidos: {exc}")
     st.stop()
 
-profile = DisturbanceProfile(deploy_gb, deploy_every, logs, build_gb, build_every, volume, temp_gb, temp_every)
+profile = DisturbanceProfile(deploy_gb, deploy_every, logs, build_gb, build_every, volume, temp_gb, temp_every,
+                             temp_life)
 policy = AdminPolicy(admin_on, a_type, float(admin_value))
 cfg = SimConfig(params, profile.to_disturbances(v), failures=tuple(failures), admin_policy=policy, seed=int(seed))
 
@@ -187,7 +193,8 @@ KEY_LABELS = {
     "ignore_min": "Tiempo que se ignora la alerta (min)", "prune_eff": "Eficiencia del prune (%)",
     "deploy_gb": "Despliegues (GB)", "dep_every": "Despliegues cada (min)", "logs": "Logs (GB/min)",
     "build_gb": "Builds (GB)", "build_every": "Builds cada (min)", "volume": "Volúmenes/BD (GB/min)",
-    "temp_gb": "Temporales (GB)", "temp_every": "Temporales cada (min)", "initial": "Uso inicial (%)",
+    "temp_gb": "Temporales (GB)", "temp_every": "Temporales cada (min)", "temp_life": "Temporales se borran a los (min)",
+    "initial": "Uso inicial (%)",
     "rec_pct": "Parte recuperable (%)", "prom_on": "Prometheus caído", "prom_from": "Prometheus caído desde",
     "prom_to": "Prometheus caído hasta", "ans_on": "Ansible caído", "ans_from": "Ansible caído desde",
     "ans_to": "Ansible caído hasta", "admin_on": "Admin activo", "admin_action": "Acción del admin",
@@ -303,6 +310,59 @@ st.caption("node-exporter → Prometheus → Grafana (on-off con periodo pending
 
 st.caption("En pausa, cualquier cambio de la barra lateral se aplica **desde el instante actual** y la "
            "simulación continúa con la nueva configuración (línea discontinua 🔧 en las gráficas).")
+
+
+# ----------------------------------------------------------------- escenarios predefinidos
+CUSTOM = "Personalizado"
+ADMIN_LABEL = {a_type: label for label, (a_type, _, _) in ADMIN_ACTIONS.items()}
+
+
+def preset_values(sc: Scenario) -> dict:
+    """Valores de la barra lateral de un escenario; lo que el escenario no fija vuelve al defecto.
+
+    La sección *Aleatoriedad* (casilla, variabilidad y semilla) no se toca.
+    """
+    pr, pol = sc.profile, sc.admin_policy
+    fail = {f.component: f for f in sc.failures}
+    vals = {
+        "capacity": P.capacity_gb, "threshold": P.threshold_pct, "pending_min": P.pending_s // 60,
+        "ignore_min": P.repeat_interval_s // 60, "prune_eff": int(round(P.prune_efficiency * 100)),
+        "deploy_gb": pr.deploy_gb, "dep_every": pr.deploy_every_min, "logs": pr.logs_gb_per_min,
+        "build_gb": pr.build_gb, "build_every": pr.build_every_min, "volume": pr.volume_gb_per_min,
+        "temp_gb": pr.temp_gb, "temp_every": pr.temp_every_min, "temp_life": pr.temp_life_min,
+        "initial": sc.initial_pct, "rec_pct": int(round(sc.initial_reclaimable_frac * 100)),
+        "admin_on": pol.enabled, "admin_action": ADMIN_LABEL[pol.action],
+        f"admin_value_{pol.action.name}": float(pol.value),
+        "adm_min": P.admin_delay_min_s // 60, "adm_max": P.admin_delay_max_s // 60,
+        "duration_h": sc.duration_h,
+    }
+    for comp, key in ((Component.PROMETHEUS, "prom"), (Component.ANSIBLE, "ans")):
+        f = fail.get(comp)
+        vals[f"{key}_on"] = f is not None
+        vals[f"{key}_from"] = int(f.start_min) if f else 60
+        vals[f"{key}_to"] = int(f.end_min) if f else 600
+    return vals
+
+
+def load_scenario() -> None:
+    sc = next((s for s in SCENARIOS.values() if s.name == ss["scenario"]), None)
+    if sc is None:
+        return  # Personalizado: se queda la barra lateral como está
+    for k, val in preset_values(sc).items():
+        if ss.get(k) != val:
+            ss[k] = val
+    ss["force_run"] = True  # un escenario siempre empieza de cero
+
+
+names = [CUSTOM] + [s.name for s in SCENARIOS.values()]
+c_sc, c_desc = st.columns([2, 5], vertical_alignment="top")
+choice = c_sc.selectbox("Escenario predefinido", names, key="scenario", on_change=load_scenario,
+                        help="Carga en la barra lateral la configuración del escenario y simula desde t = 0. "
+                             "Después se puede cambiar cualquier valor.")
+if choice != CUSTOM:
+    sc = next(s for s in SCENARIOS.values() if s.name == choice)
+    modified = any(ss.get(k) != val for k, val in preset_values(sc).items())
+    c_desc.info(sc.description + ("  \n*Has cambiado valores del escenario.*" if modified else ""))
 
 c_play, c_restart, c_speed, c_slow, c_undo = st.columns([1, 1, 2, 3, 2], vertical_alignment="bottom")
 c_play.button("⏸ Pausa" if ss["playing"] else "▶ Reproducir", on_click=toggle_play, width="stretch")

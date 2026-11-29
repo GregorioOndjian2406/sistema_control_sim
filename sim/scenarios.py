@@ -1,18 +1,17 @@
-"""Escenarios predefinidos (sección 10 de AGENTS.md)."""
+"""Escenarios predefinidos: configuraciones de partida que se cargan en la barra lateral.
+
+Cada escenario usa solo lo que se puede configurar en el dashboard (perturbaciones periódicas
+por tipo, estado inicial, fallos y administrador), así que al cargarlo se puede modificar
+cualquier valor. Ver la sección *Escenarios* del README.
+"""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from .models import (
-    AdminActionType,
-    AdminPolicy,
-    Component,
-    Disturbance,
-    DistKind,
-    Failure,
-)
+from .models import AdminActionType, AdminPolicy, Component, Disturbance, DisturbanceProfile, Failure
 
-S, R, D = DistKind.STEP, DistKind.RAMP, DistKind.DEPLOY
+NO_DISTURBANCES = DisturbanceProfile(deploy_gb=0.0, logs_gb_per_min=0.0)
+ADMIN_FREE_20 = AdminPolicy(True, AdminActionType.FREE_NONREC, 20.0)  # el del dashboard por defecto
 
 
 @dataclass(frozen=True)
@@ -20,20 +19,25 @@ class Scenario:
     key: str
     name: str
     description: str
-    duration_min: float
+    duration_h: int
     initial_pct: float
     initial_reclaimable_frac: float
-    disturbances: tuple[Disturbance, ...]
+    profile: DisturbanceProfile
     failures: tuple[Failure, ...] = ()
-    admin_policy: AdminPolicy = field(default_factory=AdminPolicy)
+    admin_policy: AdminPolicy = field(default_factory=lambda: ADMIN_FREE_20)
+
+    @property
+    def duration_min(self) -> float:
+        return self.duration_h * 60.0
+
+    @property
+    def disturbances(self) -> tuple[Disturbance, ...]:
+        """Perturbaciones exactas (sin aleatoriedad)."""
+        return self.profile.to_disturbances()
 
 
-def _deployments(start: float, every: float, end: float, gb: float = 2.0) -> Disturbance:
-    return Disturbance(D, start, gb, False, end_min=end, every_min=every, label="Despliegues (imagen anterior recuperable)")
-
-
-def _logs(rate: float, start: float = 0.0, end: float | None = None) -> Disturbance:
-    return Disturbance(R, start, rate, False, end_min=end, label="Logs sin rotación")
+def _deploys(gb: float, every: float, logs: float = 0.005) -> DisturbanceProfile:
+    return DisturbanceProfile(deploy_gb=gb, deploy_every_min=every, logs_gb_per_min=logs)
 
 
 SCENARIOS: dict[str, Scenario] = {
@@ -42,82 +46,83 @@ SCENARIOS: dict[str, Scenario] = {
         Scenario(
             key="normal",
             name="1. Operación normal",
-            description="Despliegues periódicos (2 GB cada 30 min) y logs moderados. "
-            "Se espera un diente de sierra acotado entre el nivel post-prune y el 80 %.",
-            duration_min=24 * 60,
+            description="Despliegues de 2 GB cada 30 min y logs lentos. Cada despliegue deja la imagen "
+            "anterior como recuperable, así que el prune siempre tiene algo que borrar: diente de "
+            "sierra acotado con un pico ≈ 83 % (sobreimpulso ≈ 3 puntos durante el tiempo muerto).",
+            duration_h=24,
             initial_pct=60.0,
             initial_reclaimable_frac=0.25,
-            disturbances=(_deployments(10, 30, 24 * 60), _logs(0.005)),
+            profile=_deploys(2.0, 30.0),
         ),
         Scenario(
             key="spike",
             name="2. Pico momentáneo < periodo pending",
-            description="Ficheros temporales (+3 GB no recuperables) que se borran a los 90 s. "
-            "El uso supera el 80 % menos que el periodo pending: el temporizador evita la actuación.",
-            duration_min=90,
+            description="Empieza en el 78 %. Cada 100 min aparecen 3 GB de ficheros temporales que se "
+            "borran solos a los 2 min: el uso supera el 80 % menos tiempo que el periodo pending "
+            "(30 min), Grafana pasa a PENDIENTE y vuelve a NORMAL sin disparar. 0 prunes.",
+            duration_h=6,
             initial_pct=78.0,
             initial_reclaimable_frac=0.25,
-            disturbances=(
-                Disturbance(S, 30, 3.0, False, label="Ficheros temporales"),
-                Disturbance(S, 31.5, -3.0, False, label="Borrado de temporales"),
-            ),
+            profile=DisturbanceProfile(deploy_gb=0.0, logs_gb_per_min=0.0, temp_gb=3.0, temp_every_min=100.0,
+                                       temp_life_min=2.0),
         ),
         Scenario(
-            key="burst",
-            name="3. Ráfaga de despliegues",
-            description="10 despliegues de 2 GB, uno por minuto. Permite medir el uso máximo "
-            "alcanzado durante el tiempo muerto del lazo.",
-            duration_min=180,
+            key="frequent",
+            name="3. Despliegues frecuentes",
+            description="3 GB cada 10 min (0.3 GB/min) desde el 72 %. Durante el tiempo muerto (≈ 31 min) "
+            "el uso sigue creciendo: pico ≈ 92 %, por encima del crítico (85 %), y aviso inmediato "
+            "al admin. pico ≈ 80 % + ritmo × tiempo muerto.",
+            duration_h=6,
             initial_pct=72.0,
             initial_reclaimable_frac=0.25,
-            disturbances=(_deployments(20, 1, 30), _logs(0.005)),
+            profile=_deploys(3.0, 10.0),
         ),
         Scenario(
             key="saturation",
             name="4. Saturación de Ansible",
-            description="Base de datos creciendo (no recuperable). El prune apenas libera espacio, "
-            "el controlador escala al admin y el intervalo de repetición evita el chattering. "
-            "Solo el lazo manual (liberar datos no recuperables) estabiliza el sistema.",
-            duration_min=24 * 60,
+            description="Solo el 10 % es recuperable y una base de datos crece 0.03 GB/min (no "
+            "recuperable). El prune apenas libera espacio, el error sigue positivo, el tiempo que se "
+            "ignora la alerta evita el chattering y, tras 2 prunes fallidos, se escala al admin, que "
+            "libera 20 GB: solo el lazo manual recupera el control.",
+            duration_h=24,
             initial_pct=72.0,
             initial_reclaimable_frac=0.10,
-            disturbances=(
-                Disturbance(R, 0, 0.03, False, label="Crecimiento de volumen/BD"),
-                _deployments(60, 120, 24 * 60, gb=1.0),
-            ),
-            admin_policy=AdminPolicy(True, AdminActionType.FREE_NONREC, 20.0),
+            profile=DisturbanceProfile(deploy_gb=1.0, deploy_every_min=120.0, logs_gb_per_min=0.0,
+                                       volume_gb_per_min=0.03),
         ),
         Scenario(
             key="fast",
-            name="5. Crecimiento muy rápido (> 5 GB/min)",
-            description="Bucle de builds escribiendo 6 GB/min durante 8 min. El tiempo muerto "
-            "(~31 min) es mayor que el margen: se alcanza el 95 % y el 100 %.",
-            duration_min=60,
+            name="5. Crecimiento muy rápido",
+            description="Builds de 6 GB cada minuto desde el 60 %: el margen hasta el 80 % se agota en "
+            "pocos minutos y el tiempo muerto (≈ 31 min) es mucho mayor. Se llega al 100 % (disco lleno) "
+            "antes de que actúe el prune, y el disco se vuelve a llenar después.",
+            duration_h=2,
             initial_pct=60.0,
             initial_reclaimable_frac=0.25,
-            disturbances=(Disturbance(R, 10, 6.0, True, end_min=18, label="Builds de imágenes"),),
+            profile=DisturbanceProfile(deploy_gb=0.0, logs_gb_per_min=0.0, build_gb=6.0, build_every_min=1.0),
         ),
         Scenario(
             key="meas_down",
             name="6. Elemento de medición caído",
-            description="Prometheus cae entre los minutos 60 y 360. El controlador no ve el "
-            "crecimiento (lazo abierto); la alerta 'No data' avisa al admin.",
-            duration_min=8 * 60,
+            description="Prometheus cae entre los minutos 60 y 360: lazo abierto. El controlador no ve "
+            "el crecimiento (SIN DATOS, u = 0), la alerta *No data* avisa al admin, que no actúa, y el "
+            "disco se llena. Al volver Prometheus el controlador actúa.",
+            duration_h=8,
             initial_pct=70.0,
             initial_reclaimable_frac=0.25,
-            disturbances=(_deployments(10, 20, 8 * 60), _logs(0.005)),
+            profile=_deploys(2.0, 20.0),
             failures=(Failure(Component.PROMETHEUS, 60, 360),),
-            admin_policy=AdminPolicy(True, AdminActionType.NONE, 0.0),
+            admin_policy=AdminPolicy(False, AdminActionType.FREE_NONREC, 20.0),
         ),
         Scenario(
             key="ansible_down",
             name="7. Ansible caído",
-            description="Ansible no está disponible durante toda la simulación: el controlador "
-            "dispara pero no se libera espacio y escala al admin.",
-            duration_min=8 * 60,
+            description="Ansible no está disponible en toda la simulación: Grafana dispara, pero no se "
+            "libera nada (0 prunes). El controlador escala y el admin libera 15 GB cada vez.",
+            duration_h=8,
             initial_pct=70.0,
             initial_reclaimable_frac=0.25,
-            disturbances=(_deployments(10, 20, 8 * 60), _logs(0.005)),
+            profile=_deploys(2.0, 20.0),
             failures=(Failure(Component.ANSIBLE, 0, 8 * 60),),
             admin_policy=AdminPolicy(True, AdminActionType.FREE_NONREC, 15.0),
         ),
