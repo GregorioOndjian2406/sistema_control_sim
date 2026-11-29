@@ -101,7 +101,9 @@ python -m sim --uso-inicial 78 --despliegue-gb 0 --logs 0 --temp-gb 3 --temp-cad
    - *Administrador (lazo manual)*: casilla **activo** (por defecto sí), **acción** al recibir una
      notificación — liberar X GB no recuperables (20 GB), ordenar una limpieza manual, subir el set
      point X puntos (5) o silenciar las alertas X min (120) — y retardo de respuesta mín/máx
-     (15-60 min, aleatorio según la semilla).
+     (15-60 min, aleatorio según la semilla). **Antes de actuar, el admin revisa el disco**: si el
+     uso ya está por debajo de la banda estacionaria (< θi − 5, 75 % con θi = 80 %) no hace nada
+     y aparece el evento 🆗 *Admin: no hace falta actuar*.
    - *Aleatoriedad*: casilla **Perturbaciones aleatorias** (activada por defecto), **Variabilidad
      (± %)** (30 % por defecto) y **semilla** con botón **🎲** (nueva semilla y vuelve a simular). La
      misma semilla da siempre la misma simulación. La variabilidad se aplica **siempre** a los GB
@@ -146,7 +148,7 @@ python -m sim --uso-inicial 78 --despliegue-gb 0 --logs 0 --temp-gb 3 --temp-cad
    prune).
 5. **Notificaciones**: durante la reproducción, al pasar por un evento aparece una notificación
    emergente (🚨 alerta disparada, 🔁 repetida, 🔕 ignorada, 🧹 prune ejecutado, 📨 notificación
-   al admin, 🔥 uso crítico, 💥 disco lleno); máximo 3 por refresco, el resto se resume. Al mover
+   al admin, 🛠️ acción del admin, 🆗 admin sin acción, 🔥 uso crítico, 💥 disco lleno); máximo 3 por refresco, el resto se resume. Al mover
    el slider en pausa no se notifica lo saltado. Debajo de la gráfica, lista de los **últimos 8
    eventos** hasta el instante actual.
 6. **Gráfica**: uso del disco (%) frente al tiempo (horas, o días si dura más de 3 días), dibujado
@@ -183,7 +185,7 @@ cambian un poco, pero el comportamiento es el mismo.
 |---|-----------|--------------------------|----------|-----------|
 | 1 | Operación normal | 60 % (25 % recuperable); despliegues 2 GB / 30 min; logs 0.005 GB/min; 24 h | Sube despacio, cruza el 80 %, espera el tiempo muerto (≈ 31 min) y el prune baja el uso de golpe | Diente de sierra acotado: pico ≈ 82-84 %, 3 prunes, sin avisos al admin |
 | 2 | Pico momentáneo < periodo pending | 78 %; sin despliegues ni logs; temporales 3 GB / 100 min que **se borran a los 2 min**; 6 h | El uso pasa del 80 % solo 2 min: Grafana pasa a PENDIENTE y vuelve a NORMAL | 0 alertas, 0 prunes: el temporizador filtra el ruido |
-| 3 | Despliegues frecuentes | 72 %; despliegues 3 GB / 10 min (0.3 GB/min); 6 h | Durante el tiempo muerto el uso sigue creciendo: `pico ≈ 80 % + ritmo × tiempo muerto` | Pico ≈ 92 %, por encima del crítico (85 %): aviso inmediato al admin; 2 prunes, sin caída |
+| 3 | Despliegues frecuentes | 72 %; despliegues 3 GB / 10 min (0.3 GB/min); 6 h | **1.er ciclo**: durante el tiempo muerto el uso sigue creciendo (`pico ≈ 80 % + ritmo × tiempo muerto`); a los ≈ 13 min de cruzar el 80 % llega al 85 % y se avisa al admin, pero su retardo (15-60 min) es mayor que lo que falta para el prune (≈ 17 min). **2.º ciclo**: el disco se vuelve a llenar en ≈ 80 min, menos que el tiempo que se ignora la alerta (240 min), así que el prune queda bloqueado | Pico ≈ 92 %; el admin llega tras el prune, revisa (uso ≈ 65 %) y no actúa. Después, disco lleno ≈ 12 min hasta que el admin libera 20 GB; 2 prunes |
 | 4 | Saturación de Ansible | 72 % (**10 % recuperable**); BD 0.03 GB/min (no recuperable); despliegues 1 GB / 120 min; 24 h | El prune casi no libera nada y el error sigue positivo; el tiempo ignorado evita el chattering; tras 2 prunes fallidos se escala | 4-5 alertas, 2 avisos; solo el admin (libera 20 GB) recupera el control |
 | 5 | Crecimiento muy rápido | 60 %; builds 6 GB / 1 min; sin despliegues ni logs; 2 h | El margen se agota en minutos, mucho antes de que acabe el tiempo muerto | Disco lleno (100 %) ≈ 1.5 h en total; el prune libera espacio pero se vuelve a llenar |
 | 6 | Elemento de medición caído | 70 %; despliegues 2 GB / 20 min; logs; **Prometheus caído 60-360 min**; admin inactivo; 8 h | Lazo abierto: SIN DATOS, u = 0, alerta *No data* al admin, que no actúa | Disco lleno ≈ 1.5 h; al volver Prometheus el controlador actúa |
@@ -220,7 +222,8 @@ cada uno probado por el usuario antes de continuar:
    - 6b. Prune siempre aleatorio y 6 gráficas de señales (petición del usuario) ✔
    - 6c. Cambiar la configuración en pausa y continuar (petición del usuario) ✔
    - 6d. Prune como fracción de lo recuperable y crítico al 85 % ✔
-   - 6e. Escenarios predefinidos en el dashboard (petición del usuario) ← **este PR**
+   - 6e. Escenarios predefinidos en el dashboard (petición del usuario) ✔
+   - 6f. El admin revisa el disco antes de actuar (petición del usuario) ← **este PR**
 7. Eliminación del código antiguo y README final
 
 Decisiones tomadas con el usuario para el rediseño:
@@ -291,6 +294,11 @@ Decisiones tomadas con el usuario para el rediseño:
   set point X puntos, silenciar X min). Nueva acción `RAISE_THRESHOLD` (sube θi en lugar de fijar
   un valor absoluto). Eventos nuevos en notificaciones/marcadores: 📵 sin datos, 📶 Prometheus
   recuperado, 🛠️ acción del admin.
+- **El admin revisa antes de actuar (PR 6f)**, a petición del usuario: cuando llega su respuesta
+  (tras el retardo de 15-60 min), si el uso real está **por debajo de la banda estacionaria**
+  (< θi − 5) no hace nada y se registra 🆗 *Admin: no hace falta actuar*. Se aplica a **todas** las
+  acciones (liberar GB, limpieza manual, subir θi, silenciar). Antes actuaba siempre, aunque el
+  prune automático ya hubiera resuelto el problema.
 - **Escenarios predefinidos (PR 6e)**, a petición del usuario: desplegable **encima de la
   gráfica** que **rellena la barra lateral** con la configuración del escenario (el resto vuelve a
   los valores por defecto, salvo *Aleatoriedad*) y simula desde t = 0; después se puede ajustar
@@ -339,6 +347,8 @@ Detalles del modelo (`sim/engine.py`):
   anti-chattering), liberar X GB de datos no recuperables (p. ej. rotar logs o archivar la BD),
   cambiar el umbral θi y silenciar la alerta X min (sin órdenes automáticas ni notificaciones).
   Mientras el admin tiene una respuesta pendiente, las nuevas notificaciones no generan otra.
+  Al llegar la respuesta, el admin simulado mira el uso real: si es < θi − 5 (θi actual) no actúa
+  (evento `admin sin acción`).
 - Tiempo muerto: desde la primera muestra por encima de θi hasta la bajada del disco tras el prune.
 - Perturbación "despliegue" (tipo `despliegue`): la imagen nueva se suma como no recuperable y la
   imagen anterior se mueve de no recuperable a recuperable.
@@ -381,6 +391,12 @@ python -m pytest
 ```
 
 ## Registro de cambios
+
+### 2026-11-29 — PR 6f: el admin revisa antes de actuar
+- **El admin revisa el disco antes de actuar**: por debajo de θi − 5 no hace nada (evento 🆗
+  *Admin: no hace falta actuar*, `EV_ADMIN_SKIP`). Con esto el escenario 3 muestra además que el
+  tiempo que se ignora la alerta (240 min) es mayor que lo que tarda en volver a llenarse el disco.
+- Pruebas: revisión del admin y escenario 3 (sobreimpulso y prune bloqueado).
 
 ### 2026-11-29 — PR 6e: escenarios predefinidos
 - Desplegable *Escenario predefinido* encima de la gráfica: carga uno de los 7 escenarios en la

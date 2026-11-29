@@ -31,6 +31,7 @@ EVENT_STYLES: dict[str, EventStyle] = {
     E.EV_NODATA: EventStyle("📵", "Sin datos (Prometheus caído)", True, "square-x-open", "#52514e"),
     E.EV_DATA_BACK: EventStyle("📶", "Prometheus recuperado", True, None),
     E.EV_ADMIN: EventStyle("🛠️", "Acción del admin", True, "square", "#008300"),
+    E.EV_ADMIN_SKIP: EventStyle("🆗", "Admin: no hace falta actuar", True, "square-open", "#008300"),
     E.EV_CRITICAL: EventStyle("🔥", "Uso crítico", True, None),
     E.EV_OUTAGE: EventStyle("💥", "Disco lleno: servicio caído", True, "star", "#d03b3b"),
     E.EV_RECOVERED: EventStyle("🩹", "Servicio recuperado", False, None),

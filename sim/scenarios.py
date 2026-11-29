@@ -69,9 +69,12 @@ SCENARIOS: dict[str, Scenario] = {
         Scenario(
             key="frequent",
             name="3. Despliegues frecuentes",
-            description="3 GB cada 10 min (0.3 GB/min) desde el 72 %. Durante el tiempo muerto (≈ 31 min) "
-            "el uso sigue creciendo: pico ≈ 92 %, por encima del crítico (85 %), y aviso inmediato "
-            "al admin. pico ≈ 80 % + ritmo × tiempo muerto.",
+            description="3 GB cada 10 min (0.3 GB/min) desde el 72 %. 1.er ciclo: durante el tiempo muerto "
+            "(≈ 31 min) el uso sigue creciendo hasta ≈ 92 % (pico ≈ 80 % + ritmo × tiempo muerto), por "
+            "encima del crítico (85 %): aviso al admin, pero el prune llega antes y el admin, al revisar, "
+            "no actúa. 2.º ciclo: el disco se vuelve a llenar en ≈ 80 min, menos que el tiempo que se "
+            "ignora la alerta (240 min): el prune queda bloqueado y el disco llega al 100 % hasta que "
+            "actúa el admin.",
             duration_h=6,
             initial_pct=72.0,
             initial_reclaimable_frac=0.25,

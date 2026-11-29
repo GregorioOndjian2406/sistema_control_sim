@@ -43,6 +43,7 @@ EV_EXEC = "Ansible ejecutado"
 EV_ANSIBLE_FAIL = "Ansible sin efecto"
 EV_ESCALATION = "notificación al admin"
 EV_ADMIN = "acción del admin"
+EV_ADMIN_SKIP = "admin sin acción"
 EV_NODATA = "sin datos"
 EV_DATA_BACK = "datos recuperados"
 EV_CRITICAL = "crítico"
@@ -331,7 +332,14 @@ class _Simulator:
         if self.admin_response_t is not None and t >= self.admin_response_t:
             self.admin_response_t = None
             pol = self.cfg.admin_policy
-            self.admin_act(t, pol.action, pol.value, "admin simulado")
+            # El admin mira el disco antes de actuar: por debajo de la banda estacionaria
+            # (uso < θi − banda) el problema ya se ha resuelto y no hace nada.
+            floor = self.theta - STEADY_BAND_PCT
+            if self.usage_pct < floor:
+                self.log(t, EV_ADMIN_SKIP, f"[admin simulado] Uso {self.usage_pct:.1f} % < {floor:.0f} %: "
+                                           "no hace falta actuar")
+            else:
+                self.admin_act(t, pol.action, pol.value, "admin simulado")
         for a in self.scheduled.get(i, ()):
             self.admin_act(t, a.action, a.value, "programada")
 

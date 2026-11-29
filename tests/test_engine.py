@@ -54,11 +54,16 @@ def test_short_spike_no_actuation():
     assert r.metrics["prunes"] == 0
 
 
-def test_burst_single_prune_no_outage():
+def test_frequent_deploys_overshoot_then_blocked_prune():
     r = run("frequent")
     assert r.metrics["prunes"] >= 1
-    assert r.metrics["outages"] == 0
-    assert r.metrics["max_usage_pct"] > 80
+    assert count(r, E.EV_CRITICAL) >= 1
+    # 1.er ciclo: sobreimpulso durante el tiempo muerto, sin caída
+    first_exec = r.events[r.events["tipo"] == E.EV_EXEC]["t_s"].iloc[0]
+    assert r.timeseries["usage_pct"].iloc[: int(first_exec)].max() < 100
+    # 2.º ciclo: se vuelve a llenar antes de que acabe el tiempo ignorado → prune bloqueado → disco lleno
+    assert count(r, E.EV_SUPPRESSED) >= 1
+    assert r.metrics["outages"] >= 1
 
 
 def test_saturation_escalates_without_chattering():
@@ -301,3 +306,15 @@ def test_temp_files_deleted_after_lifetime():
     ts0 = simulate(SimConfig(p, replace(prof, temp_life_min=0.0).to_disturbances(),
                              admin_policy=AdminPolicy(enabled=False))).timeseries
     assert ts0["nonrec_gb"].iloc[-1] == pytest.approx(ts0["nonrec_gb"].iloc[0] + 6.0)
+
+
+def test_admin_checks_disk_before_acting():
+    # Crítico → aviso al admin; el prune llega antes y el admin, al revisar (< θi − 5), no actúa.
+    r = run("frequent")
+    skips = r.events[r.events["tipo"] == E.EV_ADMIN_SKIP]
+    assert len(skips) >= 1
+    for t in skips["t_s"]:
+        assert r.timeseries["usage_pct"].iloc[int(t)] < 75
+    acts = r.events[r.events["tipo"] == E.EV_ADMIN]["t_s"]
+    for t in acts:
+        assert r.timeseries["usage_pct"].iloc[int(t) - 1] >= 75  # solo actúa si hace falta
